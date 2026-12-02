@@ -14,6 +14,18 @@ use crate::util::{hidden_command, version_cmp};
 pub const BUILTIN_LISTS: &[&str] = &["youtube", "discord"];
 pub const USER_LISTS: &[&str] = &["user", "exclude"];
 
+/// Встроенные копии базовых списков на случай, если папка lists рядом с exe
+/// отсутствует или повреждена (например, при ручном переносе одного exe).
+fn embedded_list(name: &str) -> Option<&'static str> {
+    match name {
+        "youtube" => Some(include_str!("../../resources/lists/youtube.txt")),
+        "discord" => Some(include_str!("../../resources/lists/discord.txt")),
+        "user" => Some(include_str!("../../resources/lists/user.txt")),
+        "exclude" => Some(include_str!("../../resources/lists/exclude.txt")),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Paths {
     /// Рабочий каталог winws2 (%LOCALAPPDATA%\Zapret2GUI или папка data рядом с exe в portable-режиме).
@@ -57,10 +69,15 @@ impl Paths {
             resources,
             portable,
         };
-        for d in [&p.root, &p.engine, &p.lists, &p.low] {
+        p.ensure_dirs()?;
+        Ok(p)
+    }
+
+    pub fn ensure_dirs(&self) -> Result<(), String> {
+        for d in [&self.root, &self.engine, &self.lists, &self.low] {
             fs::create_dir_all(d).map_err(|e| format!("Не удалось создать {}: {e}", d.display()))?;
         }
-        Ok(p)
+        Ok(())
     }
 
     pub fn winws(&self) -> PathBuf {
@@ -98,26 +115,82 @@ impl Paths {
 
     /// Обновляет встроенные списки (YouTube, Discord) в рабочем каталоге.
     pub fn sync_builtin_lists(&self) -> Result<(), String> {
-        let src_dir = self.content_dir().join("lists");
+        fs::create_dir_all(&self.lists).map_err(|e| format!("Не удалось создать {}: {e}", self.lists.display()))?;
+        let content_dir = self.content_dir();
+        let src_dir = content_dir.join("lists");
+        let res_dir = self.resources.join("lists");
         for name in BUILTIN_LISTS {
-            let src = src_dir.join(format!("{name}.txt"));
-            if src.exists() {
-                fs::copy(&src, self.lists.join(format!("{name}.txt")))
+            let file = format!("{name}.txt");
+            let dst = self.lists.join(&file);
+            let primary = src_dir.join(&file);
+            let fallback = res_dir.join(&file);
+            if primary.exists() {
+                fs::copy(&primary, &dst)
                     .map_err(|e| format!("Не удалось скопировать список {name}: {e}"))?;
+            } else if fallback.exists() {
+                fs::copy(&fallback, &dst)
+                    .map_err(|e| format!("Не удалось скопировать список {name}: {e}"))?;
+            } else if let Some(text) = embedded_list(name) {
+                fs::write(&dst, text)
+                    .map_err(|e| format!("Не удалось записать встроенный список {name}: {e}"))?;
+            } else {
+                return Err(format!("Не найден встроенный список {file}"));
             }
         }
-        // Наборы сайтов (lists/packs/*.txt).
-        let packs_src = src_dir.join("packs");
+        // Наборы сайтов (lists/packs/*.txt): сначала встроенные, затем поверх — из remote.
         let packs_dst = self.lists.join("packs");
-        if packs_src.is_dir() {
-            fs::create_dir_all(&packs_dst).map_err(|e| e.to_string())?;
-            for entry in fs::read_dir(&packs_src).map_err(|e| e.to_string())?.flatten() {
-                let p = entry.path();
-                if p.extension().map(|e| e == "txt").unwrap_or(false) {
-                    let _ = fs::copy(&p, packs_dst.join(entry.file_name()));
+        let mut pack_dirs = vec![res_dir.join("packs")];
+        if content_dir != self.resources {
+            pack_dirs.push(src_dir.join("packs"));
+        }
+        for packs_src in pack_dirs {
+            if packs_src.is_dir() {
+                fs::create_dir_all(&packs_dst).map_err(|e| e.to_string())?;
+                for entry in fs::read_dir(&packs_src).map_err(|e| e.to_string())?.flatten() {
+                    let p = entry.path();
+                    if p.extension().map(|e| e == "txt").unwrap_or(false) {
+                        let _ = fs::copy(&p, packs_dst.join(entry.file_name()));
+                    }
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Создаёт недостающие пользовательские списки (user, exclude, autohostlist).
+    pub fn ensure_user_lists(&self) -> Result<(), String> {
+        fs::create_dir_all(&self.lists).map_err(|e| format!("Не удалось создать {}: {e}", self.lists.display()))?;
+        fs::create_dir_all(&self.low).map_err(|e| format!("Не удалось создать {}: {e}", self.low.display()))?;
+        let res_lists = self.resources.join("lists");
+        for name in USER_LISTS {
+            let file = format!("{name}.txt");
+            let dst = self.lists.join(&file);
+            if dst.exists() {
+                continue;
+            }
+            let src = res_lists.join(&file);
+            if src.exists() {
+                fs::copy(&src, &dst).map_err(|e| format!("Не удалось скопировать список {name}: {e}"))?;
+            } else if let Some(text) = embedded_list(name) {
+                fs::write(&dst, text).map_err(|e| format!("Не удалось создать список {name}: {e}"))?;
+            }
+        }
+        if !self.auto_list().exists() {
+            let _ = fs::write(self.auto_list(), "");
+        }
+        Ok(())
+    }
+
+    /// Гарантирует наличие рабочих каталогов и всех списков перед запуском winws2.
+    pub fn ensure_lists(&self) -> Result<(), String> {
+        self.ensure_dirs()?;
+        let missing_builtin = BUILTIN_LISTS
+            .iter()
+            .any(|name| !self.lists.join(format!("{name}.txt")).exists());
+        if missing_builtin {
+            self.sync_builtin_lists()?;
+        }
+        self.ensure_user_lists()?;
         Ok(())
     }
 
@@ -167,6 +240,7 @@ impl Paths {
 
     /// Копирует ресурсы из установщика в рабочий каталог.
     pub fn sync_resources(&self) -> Result<(), String> {
+        self.ensure_dirs()?;
         let bundled = self.resources.join("engine");
         let installed_ver = self.engine_version();
         let bundled_ver = self.bundled_engine_version();
@@ -178,17 +252,7 @@ impl Paths {
 
         self.apply_arm64_driver()?;
         self.sync_builtin_lists()?;
-        let res_lists = self.resources.join("lists");
-        for name in USER_LISTS {
-            let dst = self.lists.join(format!("{name}.txt"));
-            let src = res_lists.join(format!("{name}.txt"));
-            if !dst.exists() && src.exists() {
-                let _ = fs::copy(&src, &dst);
-            }
-        }
-        if !self.auto_list().exists() {
-            let _ = fs::write(self.auto_list(), "");
-        }
+        self.ensure_user_lists()?;
         Ok(())
     }
 }
@@ -244,4 +308,72 @@ pub fn first_domains(p: &Path, n: usize) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn test_paths(label: &str) -> (PathBuf, Paths) {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!("zapret2gui-paths-{label}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let resources = base.join("resources");
+        fs::create_dir_all(&resources).unwrap();
+        let p = Paths {
+            engine: root.join("engine"),
+            lists: root.join("lists"),
+            remote: root.join("remote"),
+            low: root.join("low"),
+            root,
+            resources,
+            portable: true,
+        };
+        p.ensure_dirs().unwrap();
+        (base, p)
+    }
+
+    #[test]
+    fn sync_builtin_lists_falls_back_to_resources_when_remote_incomplete() {
+        let (base, p) = test_paths("remote-fallback");
+        fs::create_dir_all(p.resources.join("lists")).unwrap();
+        fs::write(p.resources.join("presets.json"), r#"{"version": 1}"#).unwrap();
+        fs::write(p.resources.join("lists").join("youtube.txt"), "youtube.com\n").unwrap();
+        fs::write(p.resources.join("lists").join("discord.txt"), "discord.com\n").unwrap();
+
+        fs::create_dir_all(p.remote.join("lists")).unwrap();
+        fs::write(p.remote.join("presets.json"), r#"{"version": 2}"#).unwrap();
+        // remote содержит только discord.txt, youtube.txt отсутствует.
+        fs::write(p.remote.join("lists").join("discord.txt"), "discord.gg\n").unwrap();
+
+        p.sync_builtin_lists().unwrap();
+        assert_eq!(fs::read_to_string(p.lists.join("youtube.txt")).unwrap(), "youtube.com\n");
+        assert_eq!(fs::read_to_string(p.lists.join("discord.txt")).unwrap(), "discord.gg\n");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sync_builtin_lists_falls_back_to_embedded_when_files_missing() {
+        let (base, p) = test_paths("embedded-fallback");
+        p.sync_builtin_lists().unwrap();
+        assert!(count_domains(&p.lists.join("youtube.txt")) > 0);
+        assert!(count_domains(&p.lists.join("discord.txt")) > 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ensure_lists_recreates_deleted_lists_and_user_files() {
+        let (base, p) = test_paths("ensure-lists");
+        fs::remove_dir_all(&p.lists).unwrap();
+        p.ensure_lists().unwrap();
+        assert!(p.lists.join("youtube.txt").exists());
+        assert!(p.lists.join("discord.txt").exists());
+        assert!(p.lists.join("user.txt").exists());
+        assert!(p.lists.join("exclude.txt").exists());
+        assert!(p.auto_list().exists());
+        let _ = fs::remove_dir_all(&base);
+    }
 }

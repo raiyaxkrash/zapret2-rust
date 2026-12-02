@@ -158,6 +158,7 @@ async fn download_engine(app: AppHandle) -> CmdResult<()> {
 pub async fn start_with(app: &AppHandle, settings: &Settings, strategy_id: &str, youtube_id: Option<&str>) -> CmdResult<()> {
     ensure_engine(app).await?;
     let state = app.state::<AppState>();
+    state.paths.ensure_lists()?;
     let args = args_for(&state.paths, settings, strategy_id, youtube_id)?;
     let conflicts = state.engine.conflicts();
     if !conflicts.is_empty() {
@@ -1420,7 +1421,8 @@ pub fn run() {
 
             // Остатки прошлого запуска (например, после аварийного завершения).
             let _ = util::hidden_command("taskkill").args(["/F", "/IM", "winws2.exe"]).output();
-            if let Err(e) = paths.sync_resources() {
+            let sync_err = paths.sync_resources().err();
+            if let Some(e) = &sync_err {
                 eprintln!("sync resources: {e}");
             }
             let settings = Settings::load(&paths.settings_file());
@@ -1443,6 +1445,12 @@ pub fn run() {
                 isp: Mutex::new(None),
                 warp: Arc::new(warp::Warp::default()),
             });
+            if let Some(e) = sync_err {
+                handle
+                    .state::<AppState>()
+                    .engine
+                    .log(&handle, format!("[app] Не удалось синхронизировать ресурсы: {e}"));
+            }
 
             platform::apply_theme(&handle, &settings.theme);
             restore_window_bounds(&handle, settings.window_bounds);
