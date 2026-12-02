@@ -77,10 +77,16 @@ pub fn valid_pack_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Встроенная копия presets.json на случай отсутствия файла рядом с exe.
+const EMBEDDED_PRESETS: &str = include_str!("../../resources/presets.json");
+
 impl Presets {
     pub fn load(paths: &Paths) -> Result<Presets, String> {
-        let text = fs::read_to_string(paths.presets_file())
-            .map_err(|e| format!("Не найден presets.json: {e}"))?;
+        let primary = paths.presets_file();
+        let fallback = paths.resources.join("presets.json");
+        let text = fs::read_to_string(&primary)
+            .or_else(|_| fs::read_to_string(&fallback))
+            .unwrap_or_else(|_| EMBEDDED_PRESETS.to_string());
         serde_json::from_str(&text).map_err(|e| format!("Ошибка в presets.json: {e}"))
     }
 
@@ -242,7 +248,8 @@ pub fn build_args(settings: &Settings, presets: &Presets, strategy: &Strategy, y
         let user_count = count_domains(&paths.lists.join("user.txt"));
         let exclude = "--hostlist-exclude=lists/exclude.txt".to_string();
         let auto = paths.auto_list();
-        let auto_arg = auto.to_string_lossy().replace('\\', "/");
+        let auto_short = crate::util::short_path_or_same(&auto);
+        let auto_arg = auto_short.to_string_lossy().replace('\\', "/");
         match settings.custom_mode.as_str() {
             "all" => {
                 tcp_ports.push(YT_TCP);
@@ -543,5 +550,13 @@ mod tests {
         assert!(!args.contains(&"--hostlist=lists/packs/hosting.txt".into()));
         assert!(args.contains(&"--hostlist=lists/packs/telegram.txt".into()));
         assert_eq!(p.iter().filter(|p| p[0] == "--filter-udp=443").count(), 1);
+    }
+
+    #[test]
+    fn presets_load_falls_back_to_embedded_when_missing() {
+        let (paths, _) = setup("");
+        let loaded = Presets::load(&paths).unwrap();
+        assert!(!loaded.strategies.is_empty());
+        assert!(!loaded.packs.is_empty());
     }
 }

@@ -169,3 +169,117 @@ pub fn fold(mut acc: u32) -> u16 {
     }
     !(acc as u16)
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceState {
+    Running,
+    Stopped,
+    Disabled,
+    Missing,
+    Unknown,
+}
+
+/// Определяет состояние службы Windows (независимо от локали).
+pub fn query_service(name: &str) -> ServiceState {
+    let subkey = format!(r"SYSTEM\CurrentControlSet\Services\{name}");
+    if crate::util::winreg::get_dword(crate::util::winreg::HKLM, &subkey, "Start") == Some(4) {
+        return ServiceState::Disabled;
+    }
+    let Ok(out) = crate::util::hidden_command("sc").args(["query", name]).output() else {
+        return ServiceState::Unknown;
+    };
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if !out.status.success() {
+        if text.contains("1060") {
+            return ServiceState::Missing;
+        }
+        return ServiceState::Unknown;
+    }
+    // В выводе `sc query` коды состояний одинаковы на любой локали: 4 = RUNNING, 1 = STOPPED.
+    for line in text.lines() {
+        if let Some((_, rhs)) = line.split_once(':') {
+            let trimmed = rhs.trim();
+            if trimmed.starts_with("4 ") || trimmed.contains("RUNNING") {
+                return ServiceState::Running;
+            }
+            if trimmed.starts_with("1 ") || trimmed.contains("STOPPED") {
+                return ServiceState::Stopped;
+            }
+        }
+    }
+    ServiceState::Unknown
+}
+
+/// Проверяет, указывает ли журнал winws2 на отключённую/зависшую службу WinDivert (код 1058).
+pub fn is_disabled_error(lines: &[String]) -> bool {
+    let joined = lines.join("\n").to_ascii_lowercase();
+    joined.contains("the service cannot be started, either because it is disabled")
+        || (joined.contains("windivert") && joined.contains("error opening filter") && joined.contains("1058"))
+}
+
+/// Пытается восстановить службу WinDivert и зависимую службу BFE (Base Filtering Engine).
+pub fn repair_service() -> Result<String, String> {
+    let mut notes: Vec<String> = Vec::new();
+    let mut need_reboot = false;
+
+    match query_service("BFE") {
+        ServiceState::Disabled => {
+            let _ = crate::util::hidden_command("sc").args(["config", "BFE", "start=", "auto"]).output();
+            let _ = crate::util::hidden_command("sc").args(["start", "BFE"]).output();
+            notes.push("включена служба BFE".into());
+        }
+        ServiceState::Stopped => {
+            let _ = crate::util::hidden_command("sc").args(["start", "BFE"]).output();
+            notes.push("запущена служба BFE".into());
+        }
+        _ => {}
+    }
+
+    for svc in ["WinDivert", "WinDivert14"] {
+        let state = query_service(svc);
+        if state == ServiceState::Missing {
+            continue;
+        }
+        let _ = crate::util::hidden_command("sc").args(["stop", svc]).output();
+        let _ = crate::util::hidden_command("sc").args(["config", svc, "start=", "demand"]).output();
+        if let Ok(del) = crate::util::hidden_command("sc").args(["delete", svc]).output() {
+            let out = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&del.stdout),
+                String::from_utf8_lossy(&del.stderr)
+            );
+            if out.contains("1072") {
+                need_reboot = true;
+            }
+        }
+        notes.push(format!("сброшена служба {svc}"));
+    }
+
+    if need_reboot {
+        return Err("Служба WinDivert помечена на удаление — перезагрузите компьютер и попробуйте снова.".into());
+    }
+    if notes.is_empty() {
+        Ok("Службы BFE и WinDivert в порядке.".into())
+    } else {
+        Ok(format!("Готово: {}.", notes.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_disabled_windivert_error() {
+        let lines = vec![
+            "Loaded 14 hosts from lists/youtube.txt".into(),
+            "windivert: error opening filter: The service cannot be started, either because it is disabled or because it has no enabled devices associated with it.".into(),
+        ];
+        assert!(is_disabled_error(&lines));
+        assert!(!is_disabled_error(&["cannot access hostlist file 'lists/youtube.txt'".into()]));
+    }
+}

@@ -9,6 +9,31 @@ pub fn hidden_command(program: &str) -> Command {
     c
 }
 
+/// Возвращает короткий 8.3-путь Windows для путей с не-ASCII символами (кириллица и т. п.),
+/// чтобы Cygwin-бинарник winws2.exe и драйвер WinDivert не спотыкались об имя пользователя.
+pub fn short_path_or_same(p: &std::path::Path) -> std::path::PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    if p.to_string_lossy().is_ascii() {
+        return p.to_path_buf();
+    }
+    extern "system" {
+        fn GetShortPathNameW(lpsz_short_path: *const u16, lpsz_buffer: *mut u16, cch_buffer: u32) -> u32;
+    }
+    let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let need = GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0);
+        if need == 0 {
+            return p.to_path_buf();
+        }
+        let mut buf = vec![0u16; need as usize];
+        let got = GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), need);
+        if got == 0 || got >= need {
+            return p.to_path_buf();
+        }
+        std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..got as usize]))
+    }
+}
+
 /// Прямая работа с реестром Windows через WinAPI (без запуска reg.exe и зависимости от локали).
 pub mod winreg {
     use std::os::windows::ffi::OsStrExt;

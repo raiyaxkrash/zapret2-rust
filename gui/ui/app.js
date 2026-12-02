@@ -1151,6 +1151,7 @@ const DIAG_ACTIONS = {
   warp: "Открыть WARP",
   kill_conflicts: "Отключить",
   enable_doh: "Включить защиту DNS",
+  repair_windivert: "Починить WinDivert",
 };
 let diagReport = [];
 $("#diagRun").addEventListener("click", async () => {
@@ -1178,6 +1179,11 @@ $("#diagRun").addEventListener("click", async () => {
       else if (act === "warp") goto("warp");
       else if (act === "kill_conflicts") { await killConflicts(); $("#diagRun").click(); }
       else if (act === "enable_doh") { await saveSettings({ dns_doh: true }, { quiet: true }); toast("Защита DNS (DoH) включена"); $("#diagRun").click(); }
+      else if (act === "repair_windivert") {
+        try { const msg = await invoke("repair_windivert"); toast(msg); }
+        catch (e) { toast(errText(e), "err"); }
+        $("#diagRun").click();
+      }
     }));
     $("#diagCopy").hidden = false;
   } catch (e) {

@@ -74,8 +74,13 @@ async fn tcp_ok(ip: IpAddr) -> bool {
     matches!(timeout(Duration::from_secs(5), TcpStream::connect(SocketAddr::new(ip, 443))).await, Ok(Ok(_)))
 }
 
-async fn check_service(c: reqwest::Client, name: &'static str, url: &'static str, running: bool) -> DiagItem {
-    let host = url.trim_start_matches("https://").trim_end_matches('/');
+async fn check_service(c: reqwest::Client, name: String, url: String, running: bool) -> DiagItem {
+    let host = url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("");
     let ips = {
         let sys = system_resolve(host).await;
         if sys.is_empty() || sys.iter().all(bogus) {
@@ -84,7 +89,7 @@ async fn check_service(c: reqwest::Client, name: &'static str, url: &'static str
             sys
         }
     };
-    let r = tester::check(name.into(), url.into()).await;
+    let r = tester::check(name.clone(), url).await;
     let how = if running { "с обходом" } else { "без обхода" };
     if r.ok {
         return item(name, "good", format!("Открывается {how} ({} мс)", r.ms), "");
@@ -182,10 +187,25 @@ pub async fn run(app: AppHandle) -> Vec<DiagItem> {
         )
     });
 
-    // 3. Сервисы и проверка региональных ограничений — параллельно, чтобы не ждать таймауты по очереди.
-    let svc_tasks: Vec<_> = SERVICES
+    // 3. Сервисы, включённые наборы и проверка региональных ограничений — параллельно.
+    let mut targets: Vec<(String, String)> = SERVICES
         .iter()
-        .map(|&(name, url)| {
+        .map(|&(name, url)| (name.to_string(), url.to_string()))
+        .collect();
+    let enabled_packs = state.settings.lock().unwrap().packs.clone();
+    if let Ok(presets) = crate::presets::Presets::load(&state.paths) {
+        for pack in presets.packs.iter().filter(|p| enabled_packs.contains(&p.id)) {
+            if matches!(pack.id.as_str(), "meta" | "x") {
+                continue;
+            }
+            if let Some(url) = pack.check.iter().find(|u| u.starts_with("https://")) {
+                targets.push((pack.name.clone(), url.clone()));
+            }
+        }
+    }
+    let svc_tasks: Vec<_> = targets
+        .into_iter()
+        .map(|(name, url)| {
             let client = c.clone();
             tauri::async_runtime::spawn(async move { check_service(client, name, url, running).await })
         })
@@ -231,7 +251,47 @@ pub async fn run(app: AppHandle) -> Vec<DiagItem> {
         });
     }
 
-    // 6. Состояние приложения.
+    // 6. Драйвер WinDivert, служба BFE и рабочая папка.
+    let (bfe_state, wd_state) = tokio::task::spawn_blocking(|| {
+        (
+            crate::windivert::query_service("BFE"),
+            crate::windivert::query_service("WinDivert"),
+        )
+    })
+    .await
+    .unwrap_or((crate::windivert::ServiceState::Unknown, crate::windivert::ServiceState::Unknown));
+
+    if matches!(bfe_state, crate::windivert::ServiceState::Disabled | crate::windivert::ServiceState::Stopped) {
+        out.push(item_act(
+            "Драйвер WinDivert (служба BFE)",
+            "bad",
+            "Системная служба базовой фильтрации (BFE) отключена или остановлена",
+            "Без BFE драйвер WinDivert не сможет запуститься. Нажмите «Починить WinDivert» или включите службу BFE в службах Windows.",
+            "repair_windivert",
+        ));
+    } else if wd_state == crate::windivert::ServiceState::Disabled {
+        out.push(item_act(
+            "Драйвер WinDivert",
+            "bad",
+            "Служба WinDivert переведена в состояние «Отключена» (ошибка 1058)",
+            "Сбросьте службу кнопкой «Починить WinDivert». Если после этого ошибка останется — перезагрузите ПК и проверьте антивирус.",
+            "repair_windivert",
+        ));
+    } else {
+        out.push(item("Драйвер WinDivert", "good", "Служба BFE работает, WinDivert готов к запуску", ""));
+    }
+
+    let root_short = crate::util::short_path_or_same(&state.paths.root);
+    if !root_short.to_string_lossy().is_ascii() {
+        out.push(item(
+            "Путь к рабочим файлам",
+            "warn",
+            format!("В пути есть кириллица или спецсимволы: {}", state.paths.root.display()),
+            "На части систем это мешает запуску драйвера WinDivert. При проблемах перенесите приложение в папку без кириллицы (например, C:\\Zapret2GUI) и создайте рядом с .exe пустой файл portable.",
+        ));
+    }
+
+    // 7. Состояние приложения.
     let conflicts = state.engine.conflicts();
     if !conflicts.is_empty() {
         let names: Vec<String> = conflicts.iter().map(|c| c.name.clone()).collect();

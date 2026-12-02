@@ -154,6 +154,21 @@ async fn download_engine(app: AppHandle) -> CmdResult<()> {
     ensure_engine(&app).await
 }
 
+#[tauri::command]
+async fn repair_windivert(app: AppHandle) -> CmdResult<String> {
+    let state = app.state::<AppState>();
+    let _guard = state.busy.lock().await;
+    state.engine.stop(&app);
+    let res = tokio::task::spawn_blocking(windivert::repair_service)
+        .await
+        .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(msg) => state.engine.log(&app, format!("[app] Восстановление WinDivert: {msg}")),
+        Err(e) => state.engine.log(&app, format!("[app] Восстановление WinDivert: {e}")),
+    }
+    res
+}
+
 /// Запускает winws2 с указанной стратегией и проверяет, что он не упал сразу.
 pub async fn start_with(app: &AppHandle, settings: &Settings, strategy_id: &str, youtube_id: Option<&str>) -> CmdResult<()> {
     ensure_engine(app).await?;
@@ -168,16 +183,47 @@ pub async fn start_with(app: &AppHandle, settings: &Settings, strategy_id: &str,
             names.join(", ")
         ));
     }
-    state.engine.start(app, &state.paths.winws(), &state.paths.root, &args)?;
-    for _ in 0..8 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if !state.engine.status().running {
-            let tail: Vec<String> = state.engine.logs().into_iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
-            return Err(format!(
-                "winws2 не запустился. {}",
-                if tail.is_empty() { String::new() } else { format!("Последние строки журнала:\n{}", tail.join("\n")) }
-            ));
+
+    for attempt in 0..2 {
+        state.engine.start(app, &state.paths.winws(), &state.paths.root, &args)?;
+        let mut failed_tail: Option<Vec<String>> = None;
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if !state.engine.status().running {
+                let tail: Vec<String> = state.engine.logs().into_iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+                failed_tail = Some(tail);
+                break;
+            }
         }
+        let Some(tail) = failed_tail else {
+            return Ok(());
+        };
+        if attempt == 0 && windivert::is_disabled_error(&tail) {
+            state
+                .engine
+                .log(app, "[app] Служба WinDivert отключена или повреждена — пробую восстановить автоматически…");
+            let repair = tokio::task::spawn_blocking(windivert::repair_service)
+                .await
+                .map_err(|e| e.to_string())?;
+            match repair {
+                Ok(msg) => {
+                    state.engine.log(app, format!("[app] {msg} Повторяю запуск…"));
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let hint = if windivert::is_disabled_error(&tail) {
+            "\n\nСлужба WinDivert или BFE отключена/заблокирована. Перезагрузите ПК, проверьте исключения антивируса или запустите «Диагностику»."
+        } else {
+            ""
+        };
+        return Err(format!(
+            "winws2 не запустился. {}{}",
+            if tail.is_empty() { String::new() } else { format!("Последние строки журнала:\n{}", tail.join("\n")) },
+            hint
+        ));
     }
     Ok(())
 }
@@ -588,8 +634,8 @@ fn show_main(app: &AppHandle) {
 
 // ---------------------------------------------------------------- tray flyout
 
-const FLYOUT_W: f64 = 360.0;
-const FLYOUT_H: f64 = 448.0;
+const FLYOUT_W: f64 = 296.0;
+const FLYOUT_H: f64 = 364.0;
 
 fn create_flyout(app: &AppHandle) -> tauri::Result<()> {
     let w = WebviewWindowBuilder::new(app, "tray", WebviewUrl::App("tray.html".into()))
@@ -1590,6 +1636,7 @@ pub fn run() {
             delete_custom_strategy,
             quick_check,
             enable_testsigning,
+            repair_windivert,
             get_packs,
             quit_app,
             check_content_update,

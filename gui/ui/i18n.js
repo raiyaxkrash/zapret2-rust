@@ -738,6 +738,7 @@ const I18N = (() => {
     ["Шифрует DNS-запросы через 1.1.1.1 и 8.8.8.8, если провайдер подменяет адреса сайтов",
       "Encrypts DNS queries via 1.1.1.1 and 8.8.8.8 if your ISP spoofs site addresses"],
     ["Включить защиту DNS", "Turn on DNS protection"],
+    ["Починить WinDivert", "Repair WinDivert"],
     ["Защита DNS (DoH) включена", "DNS protection (DoH) is on"],
     ["Защита DNS: {}", "DNS protection: {}"],
     ["Защита DNS: файлы zapret2 (WinDivert) ещё не загружены", "DNS protection: zapret2 (WinDivert) files aren't downloaded yet"],
