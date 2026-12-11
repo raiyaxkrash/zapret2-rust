@@ -169,7 +169,7 @@ impl Splitter {
                 (4, (u32::from_le_bytes([p[0], p[1], p[2], p[3]]) & 0x7fff_ffff) as usize)
             }
         };
-        if payload == 0 {
+        if payload == 0 || payload > 16 * 1024 * 1024 {
             return Some(0);
         }
         (avail >= header + payload).then_some(header + payload)

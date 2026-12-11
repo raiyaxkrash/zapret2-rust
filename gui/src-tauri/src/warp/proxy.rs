@@ -28,12 +28,14 @@ pub fn pac(domains: &[String], port: u16) -> String {
 }
 
 /// Адрес назначения: через системный DNS, а если он подменён — через DNS-over-HTTPS напрямую по IP (1.1.1.1 / 8.8.8.8).
-async fn resolve(host: &str, port: u16) -> Result<SocketAddrV4, String> {
+pub(super) async fn resolve(host: &str, port: u16) -> Result<SocketAddrV4, String> {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
         return Ok(SocketAddrV4::new(ip, port));
     }
-    let sys: Vec<Ipv4Addr> = tokio::net::lookup_host((host, port))
+    let sys: Vec<Ipv4Addr> = tokio::time::timeout(Duration::from_secs(4), tokio::net::lookup_host((host, port)))
         .await
+        .ok()
+        .and_then(|r| r.ok())
         .map(|it| it.filter_map(|a| match a.ip() { IpAddr::V4(v) => Some(v), _ => None }).collect())
         .unwrap_or_default();
     if let Some(ip) = sys.iter().find(|ip| !(ip.is_private() || ip.is_loopback() || ip.is_unspecified() || ip.is_link_local())) {
@@ -194,54 +196,53 @@ async fn handle(mut s: TcpStream, tunnel: Arc<Tunnel>, domains: Domains, port: u
 }
 
 async fn socks5(mut s: TcpStream, tunnel: Arc<Tunnel>) {
-    let mut hdr = [0u8; 2];
-    if s.read_exact(&mut hdr).await.is_err() {
-        return;
-    }
-    let mut methods = vec![0u8; hdr[1] as usize];
-    if s.read_exact(&mut methods).await.is_err() || s.write_all(&[5, 0]).await.is_err() {
-        return;
-    }
-    let mut req = [0u8; 4];
-    if s.read_exact(&mut req).await.is_err() || req[1] != 1 {
-        let _ = s.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
-        return;
-    }
-    let host = match req[3] {
-        1 => {
-            let mut ip = [0u8; 4];
-            if s.read_exact(&mut ip).await.is_err() {
-                return;
-            }
-            Ipv4Addr::from(ip).to_string()
+    let handshake = async {
+        let mut hdr = [0u8; 2];
+        s.read_exact(&mut hdr).await.ok()?;
+        let mut methods = vec![0u8; hdr[1] as usize];
+        s.read_exact(&mut methods).await.ok()?;
+        s.write_all(&[5, 0]).await.ok()?;
+        let mut req = [0u8; 4];
+        if s.read_exact(&mut req).await.is_err() || req[1] != 1 {
+            let _ = s.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+            return None;
         }
-        3 => {
-            let mut len = [0u8; 1];
-            if s.read_exact(&mut len).await.is_err() {
-                return;
+        let host = match req[3] {
+            1 => {
+                let mut ip = [0u8; 4];
+                s.read_exact(&mut ip).await.ok()?;
+                Ipv4Addr::from(ip).to_string()
             }
-            let mut name = vec![0u8; len[0] as usize];
-            if s.read_exact(&mut name).await.is_err() {
-                return;
+            3 => {
+                let mut len = [0u8; 1];
+                s.read_exact(&mut len).await.ok()?;
+                let mut name = vec![0u8; len[0] as usize];
+                s.read_exact(&mut name).await.ok()?;
+                String::from_utf8_lossy(&name).to_string()
             }
-            String::from_utf8_lossy(&name).to_string()
-        }
-        _ => {
-            let _ = s.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await;
-            return;
-        }
+            _ => {
+                let _ = s.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                return None;
+            }
+        };
+        let mut port = [0u8; 2];
+        s.read_exact(&mut port).await.ok()?;
+        Some((host, u16::from_be_bytes(port)))
     };
-    let mut port = [0u8; 2];
-    if s.read_exact(&mut port).await.is_err() {
+    let Some((host, port)) = tokio::time::timeout(Duration::from_secs(15), handshake).await.ok().flatten() else {
         return;
-    }
-    let conn = match resolve(&host, u16::from_be_bytes(port)).await {
+    };
+    let conn = match resolve(&host, port).await {
         Ok(a) => tunnel.connect(a).await,
         Err(e) => Err(e),
     };
     match conn {
         Ok(conn) => {
-            if s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.is_ok() {
+            if tokio::time::timeout(Duration::from_secs(10), s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
+                .await
+                .map(|r| r.is_ok())
+                .unwrap_or(false)
+            {
                 bridge(s, conn, Vec::new(), tunnel).await;
             }
         }

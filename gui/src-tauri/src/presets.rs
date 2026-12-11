@@ -314,7 +314,9 @@ pub fn build_args(settings: &Settings, presets: &Presets, strategy: &Strategy, y
 
     let mut args: Vec<String> = Vec::new();
     if !ports.is_empty() {
-        args.push(format!("--wf-tcp-out={}", ports.join(",")));
+        let joined = ports.join(",");
+        args.push(format!("--wf-tcp-out={joined}"));
+        args.push(format!("--wf-tcp-in={joined}"));
     }
     let mut udp_ports: Vec<&str> = Vec::new();
     if need_quic {

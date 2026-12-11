@@ -184,6 +184,8 @@ impl Warp {
         self.stop(app);
         let r = self.spawn(app, root, port, auto, domains, exes, apps).await;
         if let Err(e) = &r {
+            // Страхуемся: если в реестре остался наш старый PAC после краша, не оставляем сеть с мёртвым прокси.
+            sysproxy::disable(root);
             log(app, e);
             self.inner.lock().unwrap().last_error = Some(e.clone());
             let _ = app.emit("warp-state", ());
@@ -322,11 +324,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Запрос cloudflare.com/cdn-cgi/trace через туннель: адрес и страна выхода.
 async fn trace_tunnel(t: Arc<tunnel::Tunnel>) -> Result<Trace, String> {
-    let ip = tokio::net::lookup_host("cloudflare.com:80")
-        .await
-        .map_err(|e| e.to_string())?
-        .find_map(|a| match a { std::net::SocketAddr::V4(v) => Some(v), _ => None })
-        .ok_or("cloudflare.com: адрес не найден")?;
+    let ip = proxy::resolve("cloudflare.com", 80).await?;
     let mut c = t.connect(ip).await?;
     c.tx
         .send(b"GET /cdn-cgi/trace HTTP/1.1\r\nHost: cloudflare.com\r\nConnection: close\r\n\r\n".to_vec())

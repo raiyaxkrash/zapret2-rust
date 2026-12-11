@@ -278,10 +278,19 @@ pub fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Выгружает драйвер WinDivert, чтобы его файл можно было заменить.
+/// Выгружает драйвер WinDivert и дожидается полной остановки службы, чтобы его файл можно было заменить.
 pub fn release_driver() {
+    crate::windivert::Dll::unload_all();
     for svc in ["WinDivert", "WinDivert14"] {
         let _ = hidden_command("sc").args(["stop", svc]).output();
+        for _ in 0..30 {
+            let Ok(out) = hidden_command("sc").args(["query", svc]).output() else { break };
+            let txt = String::from_utf8_lossy(&out.stdout);
+            if !out.status.success() || txt.contains("STOPPED") || txt.contains(" 1 ") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 }
 

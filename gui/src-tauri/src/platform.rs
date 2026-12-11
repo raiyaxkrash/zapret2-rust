@@ -44,10 +44,47 @@ pub fn is_arm64() -> bool {
     })
 }
 
-/// Включён ли режим тестовой подписи. `bcdedit` показывает значение по-английски или по-русски.
+/// Декодирует вывод консольных утилит Windows (bcdedit и др.) из системной OEM-кодировки (например, CP866).
+fn decode_oem(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    unsafe {
+        let cp = windows_sys::Win32::Globalization::GetOEMCP();
+        let len = windows_sys::Win32::Globalization::MultiByteToWideChar(
+            cp,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            std::ptr::null_mut(),
+            0,
+        );
+        if len <= 0 {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        let mut wide = vec![0u16; len as usize];
+        let written = windows_sys::Win32::Globalization::MultiByteToWideChar(
+            cp,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            wide.as_mut_ptr(),
+            len,
+        );
+        if written <= 0 {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        String::from_utf16_lossy(&wide[..written as usize])
+    }
+}
+
+/// Включён ли режим тестовой подписи. `bcdedit` выводит значение в OEM-кодировке (на русской Windows — CP866 «Да»).
 pub fn testsigning_enabled() -> bool {
     let Ok(out) = hidden_command("bcdedit").args(["/enum", "{current}"]).output() else { return false };
-    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    let text = decode_oem(&out.stdout).to_lowercase();
     text.lines()
         .find(|l| l.trim_start().starts_with("testsigning"))
         .map(|l| l.contains("yes") || l.contains("да"))

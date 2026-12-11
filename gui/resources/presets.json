@@ -82,11 +82,12 @@
       "description": "Подмена на этапе установки TCP-соединения (syndata) и мелкая нарезка SNI. Помогает при жёстком анализе начала сессии.",
       "tls": [
         "--payload=tls_client_hello",
-        "--lua-desync=syndata:blob=tls_google:tls_mod=rnd",
+        "--lua-desync=fake:blob=tls_google:tls_mod=rnd,dupsid:tcp_seq=-10000:repeats=6",
         "--lua-desync=multisplit:pos=1,sniext+1,midsld"
       ],
       "http": [
         "--payload=http_req",
+        "--lua-desync=fake:blob=fake_default_http:tcp_seq=-10000:repeats=6",
         "--lua-desync=multisplit:pos=method+2,midsld"
       ]
     },
@@ -139,13 +140,13 @@
       "description": "Фейки с TTL, рассчитанным так, чтобы они дошли до DPI, но не до сервера. Плюс разрезание со смешиванием фейков.",
       "tls": [
         "--payload=tls_client_hello",
-        "--lua-desync=fake:blob=tls_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6",
-        "--lua-desync=fakedsplit:pos=1:ip_autottl=-2,3-20:ip6_autottl=-2,3-20"
+        "--lua-desync=fake:blob=tls_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:ip_ttl=6:ip6_ttl=6:repeats=6",
+        "--lua-desync=fakedsplit:pos=1:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:ip_ttl=6:ip6_ttl=6"
       ],
       "http": [
         "--payload=http_req",
-        "--lua-desync=fake:blob=fake_default_http:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=6",
-        "--lua-desync=fakedsplit:pos=method+2:ip_autottl=-2,3-20:ip6_autottl=-2,3-20"
+        "--lua-desync=fake:blob=fake_default_http:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:ip_ttl=6:ip6_ttl=6:repeats=6",
+        "--lua-desync=fakedsplit:pos=method+2:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:ip_ttl=6:ip6_ttl=6"
       ]
     },
     {

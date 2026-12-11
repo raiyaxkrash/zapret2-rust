@@ -61,7 +61,7 @@ fn exe_from_command(cmd: &str) -> Option<PathBuf> {
     let path = if let Some(rest) = cmd.strip_prefix('"') {
         rest.split('"').next()?.to_string()
     } else {
-        let lower = cmd.to_lowercase();
+        let lower = cmd.to_ascii_lowercase();
         let end = lower.find(".exe")? + 4;
         cmd[..end].to_string()
     };

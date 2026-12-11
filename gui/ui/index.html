@@ -8,125 +8,223 @@
 </head>
 <body>
   <div class="window">
-    <header class="titlebar" data-tauri-drag-region>
-      <svg class="app-icon" viewBox="0 0 24 24" data-tauri-drag-region><circle cx="12" cy="12" r="10.5" fill="currentColor"/><path d="M8.6 8.6h6.8l-6.8 6.8h6.8" fill="none" stroke="var(--bg)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span class="app-title" data-tauri-drag-region>Zapret2</span>
-      <button class="update-pill" id="updatePill" hidden title="Установить обновление"><span data-icon="download"></span><span id="updatePillText">Обновление</span></button>
-      <div class="caption">
-        <button id="winMin" title="Свернуть"><span data-icon="min"></span></button>
-        <button id="winMax" title="Развернуть"><span data-icon="max"></span></button>
-        <button id="winClose" class="close" title="Закрыть"><span data-icon="close"></span></button>
-      </div>
-    </header>
-
-    <div class="app">
-      <nav class="nav">
-        <button class="nav-item active" data-page="home"><span data-icon="home"></span>Главная</button>
-        <button class="expert-only nav-item" data-page="strategies"><span data-icon="sliders"></span>Стратегии</button>
-        <button class="nav-item" data-page="lists"><span data-icon="list"></span>Списки сайтов</button>
-        <button class="nav-item" data-page="telegram"><span data-icon="send"></span>Telegram</button>
-        <button class="nav-item" data-page="warp"><span data-icon="globe"></span>WARP</button>
-        <button class="nav-item" data-page="diag"><span data-icon="search"></span>Диагностика</button>
-        <button class="expert-only nav-item" data-page="logs"><span data-icon="terminal"></span>Журнал</button>
-        <div class="nav-spacer"></div>
-        <div class="nav-status" id="navStatus">
-          <span class="dot"></span>
-          <div>
-            <div class="nav-status-title" id="navStatusTitle">Выключен</div>
-            <div class="nav-status-sub" id="navStatusSub"></div>
-          </div>
+    <aside class="nav">
+      <div class="brand" data-tauri-drag-region>
+        <div class="brand-mark" data-tauri-drag-region>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 7h11l-11 10h11"/></svg>
         </div>
-        <button class="nav-item" data-page="settings"><span data-icon="gear"></span>Настройки<span class="nav-badge" id="settingsBadge" hidden></span></button>
-      </nav>
+        <div class="brand-text" data-tauri-drag-region>
+          <span class="brand-name" data-tauri-drag-region>Zapret2</span>
+          <span class="brand-ver" id="brandVer" data-tauri-drag-region data-no-i18n>zapret2</span>
+        </div>
+      </div>
+
+      <div class="nav-group">
+        <button class="nav-item active" data-page="home"><span data-icon="grid"></span><span>Обзор</span></button>
+        <button class="nav-item" data-page="lists"><span data-icon="list"></span><span>Списки сайтов</span><span class="nav-pill" id="navPacksPill" hidden data-no-i18n></span></button>
+        <button class="nav-item" data-page="warp"><span data-icon="flash"></span><span data-no-i18n>WARP</span><span class="nav-dot" id="navDotWarp"></span></button>
+        <button class="nav-item" data-page="telegram"><span data-icon="send"></span><span data-no-i18n>Telegram</span><span class="nav-dot" id="navDotTg"></span></button>
+        <button class="nav-item" data-page="diag"><span data-icon="search"></span><span>Диагностика</span></button>
+      </div>
+
+      <div class="nav-divider expert-only"></div>
+
+      <div class="nav-group expert-only">
+        <button class="expert-only nav-item" data-page="strategies"><span data-icon="sliders"></span><span>Стратегии</span></button>
+        <button class="expert-only nav-item" data-page="logs"><span data-icon="terminal"></span><span>Журнал</span></button>
+      </div>
+
+      <div class="nav-spacer"></div>
+
+      <div class="contour-dock" id="navStatus">
+        <div class="contour-dock-head">
+          <span id="navStatusTitle">Выключен</span>
+          <strong class="mono" id="activeContoursCount" data-no-i18n>0 / 4</strong>
+        </div>
+        <div class="contour-leds">
+          <div class="led-cell" id="ledDpi" data-no-i18n><span class="led-bar"></span>DPI</div>
+          <div class="led-cell" id="ledWarp" data-no-i18n><span class="led-bar"></span>WRP</div>
+          <div class="led-cell" id="ledTg" data-no-i18n><span class="led-bar"></span>TG</div>
+          <div class="led-cell" id="ledDoh" data-no-i18n><span class="led-bar"></span>DoH</div>
+        </div>
+        <div class="nav-status-sub" id="navStatusSub" hidden></div>
+      </div>
+
+      <button class="nav-item" data-page="settings"><span data-icon="gear"></span><span>Настройки</span><span class="nav-badge" id="settingsBadge" hidden></span></button>
+    </aside>
+
+    <div class="workspace">
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="titlebar-context" data-tauri-drag-region>
+          <span class="net-tag" id="titlebarNet" hidden data-tauri-drag-region></span>
+          <span class="hotkey-hint" id="titlebarHotkey" hidden data-no-i18n>Ctrl+Shift+Z</span>
+          <button class="update-pill" id="updatePill" hidden title="Установить обновление"><span data-icon="download"></span><span id="updatePillText">Обновление</span></button>
+        </div>
+        <div class="caption">
+          <button id="winMin" title="Свернуть"><span data-icon="min"></span></button>
+          <button id="winMax" title="Развернуть"><span data-icon="max"></span></button>
+          <button id="winClose" class="close" title="Закрыть"><span data-icon="close"></span></button>
+        </div>
+      </header>
 
       <main class="content">
         <!-- ============================== HOME -->
         <section class="page active" id="page-home">
           <div id="banners"></div>
 
-          <div class="home-grid">
-            <div class="hero">
-              <button class="power" id="powerBtn" aria-label="Включить или выключить обход">
-                <span class="ring"></span>
-                <span data-icon="power"></span>
-              </button>
-              <div class="hero-state" id="heroState">Обход выключен</div>
-              <div class="hero-sub"><span class="dot"></span><span id="heroSub">Нажмите на сферу, чтобы включить</span></div>
-              <div class="hero-meta">
-                <button class="chip" data-goto="strategies"><span data-icon="sliders"></span><span id="heroStrategyName">—</span></button>
-                <button class="chip" data-goto="strategies" id="heroYt" hidden><span data-icon="play"></span><span id="heroYtName"></span></button>
-                <span class="chip" id="heroUptime" hidden><span data-icon="clock"></span><span id="heroUptimeText"></span></span>
+          <div class="home-layout">
+            <!-- 1. PRIMARY DPI CONTROL DECK -->
+            <div class="dpi-deck" id="dpiDeck">
+              <div class="dpi-core hero">
+                <div class="core-top">
+                  <div class="actuator-well">
+                    <span class="actuator-ring"></span>
+                    <button class="actuator-btn power" id="powerBtn" aria-label="Включить или выключить обход">
+                      <span class="ring"></span>
+                      <span data-icon="power"></span>
+                      <span class="actuator-led"></span>
+                    </button>
+                  </div>
+
+                  <div class="core-status">
+                    <div class="core-state-row">
+                      <div class="hero-state" id="heroState">Обход выключен</div>
+                      <span class="uptime-tag" id="heroUptime" hidden><span id="heroUptimeText"></span></span>
+                    </div>
+                    <div class="hero-sub"><span id="heroSub">Нажмите на кнопку питания, чтобы включить</span></div>
+
+                    <div class="hero-meta">
+                      <button class="chip" data-goto="strategies"><span data-icon="sliders"></span><span id="heroStrategyName">—</span></button>
+                      <button class="chip" data-goto="strategies" id="heroYt" hidden><span data-icon="play"></span><span id="heroYtName"></span></button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="probes-bar hero-checks">
+                  <div class="status-items" id="statusItems"></div>
+                  <div class="check-action">
+                    <span class="check-time" id="checkTime"></span>
+                    <button class="btn small subtle" id="checkBtn"><span data-icon="refresh"></span>Проверить доступность</button>
+                  </div>
+                </div>
               </div>
-              <div class="hero-checks">
-                <div class="status-items" id="statusItems"></div>
-                <button class="btn small subtle" id="checkBtn"><span data-icon="refresh"></span>Проверить доступность</button>
-                <div class="check-time" id="checkTime"></div>
+
+              <div class="dpi-targets services">
+                <div class="targets-head">
+                  <h2 class="section-title">Цели обхода DPI</h2>
+                  <span class="targets-state" id="targetsState"></span>
+                </div>
+                <label class="setting" data-key="youtube">
+                  <div class="setting-text"><div class="setting-title">YouTube</div><div class="setting-desc">Видео и превью</div></div>
+                  <span class="switch"><input type="checkbox" data-setting="youtube" /><i></i></span>
+                </label>
+                <label class="setting" data-key="discord">
+                  <div class="setting-text"><div class="setting-title">Discord</div><div class="setting-desc">Сайт и приложение</div></div>
+                  <span class="switch"><input type="checkbox" data-setting="discord" /><i></i></span>
+                </label>
+                <label class="setting" data-key="discord_voice">
+                  <div class="setting-text"><div class="setting-title">Голос Discord</div><div class="setting-desc">Звонки и каналы</div></div>
+                  <span class="switch"><input type="checkbox" data-setting="discord_voice" /><i></i></span>
+                </label>
+                <label class="setting" data-key="custom">
+                  <div class="setting-text"><div class="setting-title">Мои сайты</div><div class="setting-desc" id="customDesc">Сайты из вашего списка</div></div>
+                  <span class="switch"><input type="checkbox" data-setting="custom" /><i></i></span>
+                </label>
+                <div class="services-more">
+                  <button class="link-row" data-goto="lists"><span>Наборы сайтов</span><span id="packsCount"></span><span data-icon="chevron"></span></button>
+                </div>
               </div>
             </div>
 
-            <div class="services">
-              <h2 class="section-title">Что обходить</h2>
-              <label class="setting" data-key="youtube">
-                <div class="setting-text"><div class="setting-title">YouTube</div><div class="setting-desc">Видео и превью</div></div>
-                <span class="switch"><input type="checkbox" data-setting="youtube" /><i></i></span>
-              </label>
-              <label class="setting" data-key="discord">
-                <div class="setting-text"><div class="setting-title">Discord</div><div class="setting-desc">Сайт и приложение</div></div>
-                <span class="switch"><input type="checkbox" data-setting="discord" /><i></i></span>
-              </label>
-              <label class="setting" data-key="discord_voice">
-                <div class="setting-text"><div class="setting-title">Голос Discord</div><div class="setting-desc">Звонки и каналы</div></div>
-                <span class="switch"><input type="checkbox" data-setting="discord_voice" /><i></i></span>
-              </label>
-              <label class="setting" data-key="custom">
-                <div class="setting-text"><div class="setting-title">Мои сайты</div><div class="setting-desc" id="customDesc">Сайты из вашего списка</div></div>
-                <span class="switch"><input type="checkbox" data-setting="custom" /><i></i></span>
-              </label>
-              <label class="setting" data-key="warp">
-                <div class="setting-text"><div class="setting-title">WARP</div><div class="setting-desc" id="warpHomeDesc">Туннель для заблокированных сайтов</div></div>
-                <span class="switch"><input type="checkbox" data-setting="warp" /><i></i></span>
-              </label>
-              <label class="setting" data-key="tg_proxy">
-                <div class="setting-text"><div class="setting-title">Прокси для Telegram</div><div class="setting-desc" id="tgHomeDesc">Для приложения Telegram</div></div>
-                <span class="switch"><input type="checkbox" data-setting="tg_proxy" /><i></i></span>
-              </label>
-              <div class="services-more">
-                <button class="link-row" data-goto="lists">Наборы сайтов<span id="packsCount"></span><span data-icon="chevron"></span></button>
-                <button class="link-row" data-goto="telegram">Подключить Telegram<span data-icon="chevron"></span></button>
+            <!-- 2. INDEPENDENT NETWORK CONTOURS -->
+            <div class="contours-rail">
+              <div class="contour-card" id="cardWarp">
+                <div class="contour-top">
+                  <div class="contour-ico"><span data-icon="flash"></span></div>
+                  <div class="contour-head">
+                    <div class="contour-name" data-no-i18n>WARP</div>
+                    <div class="contour-role">Выборочный туннель</div>
+                  </div>
+                  <span class="switch warp"><input type="checkbox" data-setting="warp" /><i></i></span>
+                </div>
+                <div class="contour-meta">
+                  <span class="contour-desc" id="warpHomeDesc">Туннель для заблокированных сайтов</span>
+                  <button class="contour-open" data-goto="warp">Настроить</button>
+                </div>
+              </div>
+
+              <div class="contour-card" id="cardTg">
+                <div class="contour-top">
+                  <div class="contour-ico"><span data-icon="send"></span></div>
+                  <div class="contour-head">
+                    <div class="contour-name" data-no-i18n>Telegram</div>
+                    <div class="contour-role" data-no-i18n>MTProto-WS</div>
+                  </div>
+                  <span class="switch tg"><input type="checkbox" data-setting="tg_proxy" /><i></i></span>
+                </div>
+                <div class="contour-meta">
+                  <span class="contour-desc" id="tgHomeDesc">Для приложения Telegram</span>
+                  <button class="contour-open" data-goto="telegram">Подключить</button>
+                </div>
+              </div>
+
+              <div class="contour-card" id="cardDoh">
+                <div class="contour-top">
+                  <div class="contour-ico"><span data-icon="shield"></span></div>
+                  <div class="contour-head">
+                    <div class="contour-name">Защита DNS</div>
+                    <div class="contour-role">Прозрачный DoH</div>
+                  </div>
+                  <span class="switch doh"><input type="checkbox" data-setting="dns_doh" /><i></i></span>
+                </div>
+                <div class="contour-meta">
+                  <span class="contour-desc" id="dohHomeDesc">Системный DNS</span>
+                  <button class="contour-open" data-goto="settings">Настроить</button>
+                </div>
               </div>
             </div>
 
+            <!-- 3. RECESSED TRAFFIC OSCILLOSCOPE -->
             <div class="traffic">
-              <div class="traffic-head"><span>Трафик</span><span>↓ <b id="trafRx">—</b></span><span>↑ <b id="trafTx">—</b></span><span class="span">10 мин</span></div>
+              <div class="traffic-head">
+                <span class="traffic-label">Трафик</span>
+                <span class="traffic-metric"><span class="arrow-rx">↓</span> <b id="trafRx">—</b></span>
+                <span class="traffic-metric"><span class="arrow-tx">↑</span> <b id="trafTx">—</b></span>
+                <span class="span"><span id="trafPeak"></span>10 мин</span>
+              </div>
               <svg id="trafChart" viewBox="0 0 600 140" preserveAspectRatio="none">
+                <line class="t-grid" x1="0" y1="36" x2="600" y2="36" />
+                <line class="t-grid" x1="0" y1="82" x2="600" y2="82" />
+                <line class="t-grid-base" x1="0" y1="128" x2="600" y2="128" />
                 <path class="t-fill" id="trafFill" d=""/>
                 <path class="t-tx" id="trafTxLine" d=""/>
                 <path class="t-rx" id="trafRxLine" d=""/>
                 <line class="t-cursor" id="trafCursor" x1="0" y1="0" x2="0" y2="140" hidden />
               </svg>
             </div>
-          </div>
 
-          <form class="add-site" data-list="user">
-            <span data-icon="globe"></span>
-            <input type="text" placeholder="Не открывается сайт? Вставьте ссылку или домен и нажмите Enter" spellcheck="false" />
-            <button class="btn small" type="submit">Добавить</button>
-          </form>
+            <!-- 4. QUICK-ADD DOMAIN BAR -->
+            <form class="add-site" data-list="user">
+              <span data-icon="globe"></span>
+              <input type="text" placeholder="Не открывается сайт? Вставьте ссылку или домен и нажмите Enter" spellcheck="false" />
+              <button class="btn small primary" type="submit">Добавить</button>
+            </form>
+          </div>
         </section>
 
         <!-- ============================== WARP -->
         <section class="page" id="page-warp">
           <div class="page-head">
             <div>
-              <h1>WARP</h1>
+              <h1 data-no-i18n>WARP</h1>
               <p class="lead">Бесплатный туннель Cloudflare для сайтов, которые провайдер блокирует так, что обход их не открывает. Через WARP идут только сайты из списка, остальное — напрямую. Сервисы, которые сами закрыли доступ из России (ChatGPT, Spotify), WARP не откроет: Cloudflare показывает им вашу страну.</p>
             </div>
           </div>
 
-          <div class="tg-card" id="warpCard">
+          <div class="tg-card contour-panel-warp" id="warpCard">
             <label class="setting">
               <div class="setting-text"><div class="setting-title">Включить WARP</div><div class="setting-desc" id="warpDesc">Выключен</div></div>
-              <span class="switch"><input type="checkbox" data-setting="warp" /><i></i></span>
+              <span class="switch warp"><input type="checkbox" data-setting="warp" /><i></i></span>
             </label>
             <div class="tg-actions" id="warpActions" hidden>
               <span class="tg-hint" id="warpHint"></span>
@@ -166,8 +264,8 @@
 
           <h2 class="expert-only section-title">Параметры</h2>
           <div class="expert-only settings-group">
-            <label class="setting"><span data-icon="flash"></span><div class="setting-text"><div class="setting-title">Маскировка</div><div class="setting-desc">Программа сама подбирает, как скрыть WARP от провайдера: случайные пакеты, маскировка под DNS или QUIC, и запоминает рабочий способ. Выключайте, только если без маскировки работает лучше</div></div><div class="setting-control"><span class="switch"><input type="checkbox" data-setting="warp_junk" /><i></i></span></div></label>
-            <label class="setting"><span data-icon="chip"></span><div class="setting-text"><div class="setting-title">Для программ</div><div class="setting-desc">Пускать через WARP и программы (включая UDP для голоса и игр), которые не используют системный прокси. Работает через драйвер WinDivert из zapret2</div></div><div class="setting-control"><span class="switch"><input type="checkbox" data-setting="warp_apps" /><i></i></span></div></label>
+            <label class="setting"><span data-icon="flash"></span><div class="setting-text"><div class="setting-title">Маскировка</div><div class="setting-desc">Программа сама подбирает, как скрыть WARP от провайдера: случайные пакеты, маскировка под DNS или QUIC, и запоминает рабочий способ. Выключайте, только если без маскировки работает лучше</div></div><div class="setting-control"><span class="switch warp"><input type="checkbox" data-setting="warp_junk" /><i></i></span></div></label>
+            <label class="setting"><span data-icon="chip"></span><div class="setting-text"><div class="setting-title">Для программ</div><div class="setting-desc">Пускать через WARP и программы (включая UDP для голоса и игр), которые не используют системный прокси. Работает через драйвер WinDivert из zapret2</div></div><div class="setting-control"><span class="switch warp"><input type="checkbox" data-setting="warp_apps" /><i></i></span></div></label>
             <div class="setting"><span data-icon="globe"></span><div class="setting-text"><div class="setting-title">Порт локального прокси</div><div class="setting-desc">По умолчанию 40080. Браузеры получают его автоматически через системные настройки прокси</div></div>
               <div class="field-row" style="max-width:220px"><input id="warpPort" type="number" min="1024" max="65535" /><button class="btn" id="saveWarpPort">Сохранить</button></div>
             </div>
@@ -199,15 +297,15 @@
         <section class="page" id="page-telegram">
           <div class="page-head">
             <div>
-              <h1>Telegram</h1>
+              <h1 data-no-i18n>Telegram</h1>
               <p class="lead">Встроенный прокси для приложения Telegram Desktop. Трафик идёт к серверам Telegram через WebSocket, обход для этого не нужен.</p>
             </div>
           </div>
-          <div class="tg-card" id="tgCard">
+          <div class="tg-card contour-panel-tg" id="tgCard">
             <label class="setting">
               <div class="service-ico tg"><span data-icon="send"></span></div>
               <div class="setting-text"><div class="setting-title">Прокси для Telegram Desktop</div><div class="setting-desc" id="tgDesc">Приложение Telegram подключится через WebSocket, без настройки обхода</div></div>
-              <span class="switch"><input type="checkbox" data-setting="tg_proxy" /><i></i></span>
+              <span class="switch tg"><input type="checkbox" data-setting="tg_proxy" /><i></i></span>
             </label>
             <div class="tg-actions" id="tgActions" hidden>
               <span class="tg-hint" id="tgHint">Нажмите «Подключить» и подтвердите в Telegram. Это нужно сделать один раз.</span>
@@ -260,16 +358,18 @@
             <div class="test-foot" id="testFoot" hidden></div>
           </div>
 
-          <div class="setting" style="margin-bottom:16px">
-            <span data-icon="play"></span>
-            <div class="setting-text"><div class="setting-title">Стратегия для YouTube</div><div class="setting-desc">Серверам Google часто нужна другая стратегия, чем Discord и остальным сайтам</div></div>
-            <div class="select-wrap" style="width:300px"><select id="ytStrategy"></select><span class="select-chev" data-icon="chevron"></span></div>
+          <div class="settings-group" style="margin-bottom:16px">
+            <div class="setting">
+              <span data-icon="play"></span>
+              <div class="setting-text"><div class="setting-title">Стратегия для YouTube</div><div class="setting-desc">Серверам Google часто нужна другая стратегия, чем Discord и остальным сайтам</div></div>
+              <div class="select-wrap" style="width:280px"><select id="ytStrategy"></select><span class="select-chev" data-icon="chevron"></span></div>
+            </div>
+            <label class="setting">
+              <span data-icon="flash"></span>
+              <div class="setting-text"><div class="setting-title">QUIC / HTTP3</div><div class="setting-desc">Вкл. — обход и для QUIC. Откл. — QUIC к YouTube и Discord блокируется, и браузер сразу переходит на TCP. Если видео не грузится, попробуйте выключить</div></div>
+              <div class="setting-control"><span class="state-label"></span><span class="switch"><input type="checkbox" data-setting="quic" /><i></i></span></div>
+            </label>
           </div>
-          <label class="setting" style="margin-bottom:16px">
-            <span data-icon="flash"></span>
-            <div class="setting-text"><div class="setting-title">QUIC / HTTP3</div><div class="setting-desc">Вкл. — обход и для QUIC. Откл. — QUIC к YouTube и Discord блокируется, и браузер сразу переходит на TCP. Если видео не грузится, попробуйте выключить</div></div>
-            <div class="setting-control"><span class="state-label"></span><span class="switch"><input type="checkbox" data-setting="quic" /><i></i></span></div>
-          </label>
 
           <h2 class="section-title" style="margin-top:0">Основная стратегия</h2>
           <div class="strategy-list" id="strategyList"></div>
@@ -297,7 +397,7 @@
           <h2 class="section-title" style="margin-top:0">Наборы сайтов</h2>
           <div class="packs" id="packs"></div>
 
-          <div class="expert-only settings-group" style="margin-top:24px">
+          <div class="expert-only settings-group" style="margin-top:20px">
             <div class="setting" id="customModeCard">
               <span data-icon="globe"></span>
               <div class="setting-text"><div class="setting-title">Режим «Мои сайты»</div><div class="setting-desc">Как выбирать сайты, к которым применяется обход</div></div>
@@ -353,9 +453,9 @@
             <div class="segmented" id="logFilter">
               <button class="active" data-filter="all">Все</button>
               <button data-filter="app">Приложение</button>
-              <button data-filter="winws">winws2</button>
-              <button data-filter="warp">WARP</button>
-              <button data-filter="tg">Telegram</button>
+              <button data-filter="winws" data-no-i18n>winws2</button>
+              <button data-filter="warp" data-no-i18n>WARP</button>
+              <button data-filter="tg" data-no-i18n>Telegram</button>
               <button data-filter="err">Ошибки</button>
             </div>
             <div class="log-search">
@@ -370,7 +470,7 @@
         <section class="page" id="page-settings">
           <div class="page-head"><div><h1>Настройки</h1></div></div>
 
-          <h2 class="section-title">Оформление</h2>
+          <h2 class="section-title" style="margin-top:0">Оформление</h2>
           <div class="settings-group">
             <div class="setting">
               <span data-icon="color"></span>
@@ -414,7 +514,7 @@
             </div>
 
             <div class="card update-card">
-              <div class="update-head"><span data-icon="box"></span><div><div class="setting-title">zapret2</div><div class="setting-desc">winws2, Lua-скрипты, WinDivert</div></div></div>
+              <div class="update-head"><span data-icon="box"></span><div><div class="setting-title" data-no-i18n>zapret2</div><div class="setting-desc">winws2, Lua-скрипты, WinDivert</div></div></div>
               <div class="update-ver"><span class="muted">Версия</span><b id="engVer">—</b></div>
               <div class="update-status" id="engStatus">Из релизов bol-van/zapret2.</div>
               <div class="update-actions">
@@ -425,7 +525,7 @@
             </div>
 
             <div class="card update-card">
-              <div class="update-head"><span data-icon="download"></span><div><div class="setting-title">Приложение</div><div class="setting-desc">Zapret2 GUI</div></div></div>
+              <div class="update-head"><span data-icon="download"></span><div><div class="setting-title">Приложение</div><div class="setting-desc" data-no-i18n>Zapret2 GUI</div></div></div>
               <div class="update-ver"><span class="muted">Версия</span><b id="appVer">—</b></div>
               <div class="update-status" id="appStatus">Из релизов raiyaxkrash/zapret2-rust.</div>
               <div class="update-actions">
@@ -445,17 +545,20 @@
 
           <h2 class="section-title">Дополнительно</h2>
           <div class="settings-group">
-            <label class="setting"><span data-icon="globe"></span><div class="setting-text"><div class="setting-title">Защита DNS (DNS-over-HTTPS)</div><div class="setting-desc" id="dnsDohDesc">Шифрует DNS-запросы через выбранный DoH-сервер, если провайдер подменяет адреса сайтов</div></div><div class="setting-control"><span class="state-label"></span><span class="switch"><input type="checkbox" data-setting="dns_doh" /><i></i></span></div></label>
+            <label class="setting"><span data-icon="shield"></span><div class="setting-text"><div class="setting-title">Защита DNS (DNS-over-HTTPS)</div><div class="setting-desc" id="dnsDohDesc">Шифрует DNS-запросы через выбранный DoH-сервер, если провайдер подменяет адреса сайтов</div></div><div class="setting-control"><span class="state-label"></span><span class="switch doh"><input type="checkbox" data-setting="dns_doh" /><i></i></span></div></label>
             <div class="setting" id="dohProviderRow" hidden><span data-icon="server"></span><div class="setting-text"><div class="setting-title">Сервер DNS-over-HTTPS</div><div class="setting-desc">Выберите сервер или укажите свой HTTPS-адрес RFC 8484</div></div>
               <div class="field-row" style="max-width:460px;flex-wrap:wrap;justify-content:flex-end">
-                <select id="dohProvider" style="width:auto">
-                  <option value="auto">Авто (1.1.1.1 / 8.8.8.8)</option>
-                  <option value="cloudflare">Cloudflare (1.1.1.1)</option>
-                  <option value="google">Google (8.8.8.8)</option>
-                  <option value="quad9">Quad9 (9.9.9.9)</option>
-                  <option value="adguard">AdGuard (94.140.14.14)</option>
-                  <option value="custom">Свой URL</option>
-                </select>
+                <div class="select-wrap" style="width:230px">
+                  <select id="dohProvider">
+                    <option value="auto">Авто (1.1.1.1 / 8.8.8.8)</option>
+                    <option value="cloudflare" data-no-i18n>Cloudflare (1.1.1.1)</option>
+                    <option value="google" data-no-i18n>Google (8.8.8.8)</option>
+                    <option value="quad9" data-no-i18n>Quad9 (9.9.9.9)</option>
+                    <option value="adguard" data-no-i18n>AdGuard (94.140.14.14)</option>
+                    <option value="custom">Свой URL</option>
+                  </select>
+                  <span class="select-chev" data-icon="chevron"></span>
+                </div>
                 <div class="field-row" id="dohCustomWrap" style="width:100%" hidden><input id="dohCustomUrl" type="url" placeholder="https://example.com/dns-query" /><button class="btn" id="saveDohCustom">Сохранить</button></div>
               </div>
             </div>

@@ -46,6 +46,8 @@ const ICONS = {
   server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/>',
   tick: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  shield: '<path d="M12 3 4 6.5v5.3c0 4.6 3.4 8.5 8 9.7 4.6-1.2 8-5.1 8-9.7V6.5L12 3z"/><path d="m9 12 2 2 4-4"/>',
 };
 function iconSvg(name) {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ""}</svg>`;
@@ -166,7 +168,10 @@ listen("app-update-progress", ({ payload: [done, total] }) => {
 /* ===================================================================== toasts */
 function toast(msg, kind = "ok", ms = 4500) {
   const box = $("#toasts");
-  if (!box) return;
+  if (!box) {
+    if (typeof window.__trayToast === "function") window.__trayToast(msg, kind);
+    return;
+  }
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.innerHTML = `${icon(kind === "err" ? "alert" : kind === "info" ? "info" : "check")}<div>${esc(msg)}</div>`;
@@ -179,7 +184,7 @@ function mockInvoke(cmd, args) {
   const demo = !!new URLSearchParams(location.search).get("demo");
   const m = (window.__mock ||= {
     running: demo, since: demo ? Math.floor(Date.now() / 1000) - 5025 : null,
-    settings: { packs: demo ? ["telegram", "meta"] : [], strategy: demo ? "seqovl" : "fake_multisplit_md5", youtube_strategy: demo ? "fake_multisplit_md5" : "", youtube: true, discord: true, discord_voice: true, custom: false, custom_mode: "list", quic: true, autostart: false, start_minimized: true, engine_on_launch: true, close_to_tray: true, hotkey: true, dns_doh: false, debug_log: false, engine_auto_update: true, content_auto_update: true, app_auto_check: true, app_update_url: "https://github.com/raiyaxkrash/zapret2-rust/releases/latest/download/latest.json", theme: new URLSearchParams(location.search).get("theme") || "system", expert: !!new URLSearchParams(location.search).get("expert"), lang: "auto", custom_tls: "--payload=tls_client_hello --lua-desync=multisplit:pos=1", custom_http: "", custom_quic: "", tg_proxy: demo, tg_proxy_port: 1443, warp: demo, warp_port: 40080, warp_junk: true, warp_apps: true, warp_packs: [], warp_custom: demo ? ["linkedin.com", "signal.org"] : [], warp_exes: demo ? ["discord.exe"] : [], warp_license: "", watchdog: true, watchdog_auto: true, network_memory: true, tg_proxy_secret: "0123456789abcdef0123456789abcdef" },
+    settings: { packs: demo ? ["telegram", "meta"] : [], strategy: demo ? "seqovl" : "fake_multisplit_md5", youtube_strategy: demo ? "fake_multisplit_md5" : "", youtube: true, discord: true, discord_voice: true, custom: false, custom_mode: "list", quic: true, autostart: false, start_minimized: true, engine_on_launch: true, close_to_tray: true, hotkey: true, dns_doh: demo, doh_provider: "cloudflare", doh_custom_url: "", debug_log: false, engine_auto_update: true, content_auto_update: true, app_auto_check: true, app_update_url: "https://github.com/raiyaxkrash/zapret2-rust/releases/latest/download/latest.json", theme: new URLSearchParams(location.search).get("theme") || "system", expert: !!new URLSearchParams(location.search).get("expert"), lang: "auto", custom_tls: "--payload=tls_client_hello --lua-desync=multisplit:pos=1", custom_http: "", custom_quic: "", custom_strategies: [], tg_proxy: demo, tg_proxy_port: 1443, warp: demo, warp_port: 40080, warp_junk: true, warp_apps: true, warp_packs: [], warp_custom: demo ? ["linkedin.com", "signal.org"] : [], warp_exes: demo ? ["discord.exe"] : [], warp_license: "", watchdog: true, watchdog_auto: true, network_memory: true, tg_proxy_secret: "0123456789abcdef0123456789abcdef" },
     lists: { user: "# Мои сайты\nrutracker.org\n", exclude: "gosuslugi.ru\n", auto: "", youtube: "youtube.com\ngooglevideo.com\n", discord: "discord.com\n" },
   });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -194,7 +199,9 @@ function mockInvoke(cmd, args) {
     case "get_state": return Promise.resolve({
       status: { running: m.running, since: m.since, last_error: null, command_line: "", pid: null },
       settings: m.settings, engine_version: "1.0.7", app_version: "2.1.1", conflicts: new URLSearchParams(location.search).get("others") && !m.running ? [{ name: "winws.exe", pid: 4242 }] : [], testing: false,
-      data_dir: "C:\\Users\\user\\AppData\\Local\\Zapret2GUI", portable: false, dns_doh_running: !!m.settings.dns_doh, user_domains: 1, auto_domains: 0, autostart: m.settings.autostart,
+      data_dir: "C:\\Users\\user\\AppData\\Local\\Zapret2GUI", portable: false, dns_doh_running: !!m.settings.dns_doh,
+      dns_guard: { running: !!m.settings.dns_doh, provider: m.settings.doh_provider || "auto", upstream: "https://1.1.1.1/dns-query", total: 142, cached: 64, doh_ok: 78, fallback: 0 },
+      user_domains: 1, auto_domains: 0, autostart: m.settings.autostart,
       content_version: 2,
       app_update: new URLSearchParams(location.search).get("upd") ? { configured: true, available: true, current: "1.1.0", latest: "1.2.0", notes: "Меньше нагрузка на видеокарту" } : null,
       warp: { running: !!m.settings.warp, connected: !!m.settings.warp, since: null, last_error: null, endpoint: "162.159.192.1:2408", port: 40080, rx: 48234496, tx: 3145728, domains: (m.settings.warp_custom || []).length, apps: !!m.settings.warp_apps, mask: "junk" },

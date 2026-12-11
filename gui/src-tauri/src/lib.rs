@@ -158,13 +158,32 @@ async fn download_engine(app: AppHandle) -> CmdResult<()> {
 async fn repair_windivert(app: AppHandle) -> CmdResult<String> {
     let state = app.state::<AppState>();
     let _guard = state.busy.lock().await;
+    if state.testing.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Сейчас идёт подбор стратегии, попробуйте позже".into());
+    }
+    let was_doh = state.dns_guard.is_running();
+    let was_warp = state.warp.is_running();
     state.engine.stop(&app);
+    state.dns_guard.stop();
+    if was_warp {
+        state.warp.stop(&app);
+    }
+    paths::release_driver();
     let res = tokio::task::spawn_blocking(windivert::repair_service)
         .await
         .map_err(|e| e.to_string())?;
     match &res {
         Ok(msg) => state.engine.log(&app, format!("[app] Восстановление WinDivert: {msg}")),
         Err(e) => state.engine.log(&app, format!("[app] Восстановление WinDivert: {e}")),
+    }
+    if was_doh {
+        let _ = dns_apply(&app, true).await;
+    }
+    if was_warp {
+        let h = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = warp_apply(&h, true).await;
+        });
     }
     res
 }
@@ -184,8 +203,10 @@ pub async fn start_with(app: &AppHandle, settings: &Settings, strategy_id: &str,
         ));
     }
 
+    let winws_path = util::short_path_or_same(&state.paths.winws());
+    let cwd_path = util::short_path_or_same(&state.paths.root);
     for attempt in 0..2 {
-        state.engine.start(app, &state.paths.winws(), &state.paths.root, &args)?;
+        state.engine.start(app, &winws_path, &cwd_path, &args)?;
         let mut failed_tail: Option<Vec<String>> = None;
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -502,8 +523,10 @@ fn restore_window_bounds(app: &AppHandle, bounds: Option<[i32; 4]>) {
     let (cx, cy) = ((x + width / 2) as f64, (y + height / 2) as f64);
     let Ok(Some(_)) = app.monitor_from_point(cx, cy) else { return };
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
+        // Сначала переносим на целевой монитор, затем задаём физический размер,
+        // чтобы WM_DPICHANGED не масштабировал размер повторно на другом DPI.
         let _ = w.set_position(PhysicalPosition::new(x, y));
+        let _ = w.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
     }
 }
 
@@ -634,8 +657,8 @@ fn show_main(app: &AppHandle) {
 
 // ---------------------------------------------------------------- tray flyout
 
-const FLYOUT_W: f64 = 296.0;
-const FLYOUT_H: f64 = 364.0;
+const FLYOUT_W: f64 = 312.0;
+const FLYOUT_H: f64 = 382.0;
 
 fn create_flyout(app: &AppHandle) -> tauri::Result<()> {
     let w = WebviewWindowBuilder::new(app, "tray", WebviewUrl::App("tray.html".into()))
@@ -644,7 +667,7 @@ fn create_flyout(app: &AppHandle) -> tauri::Result<()> {
         .resizable(false)
         .decorations(false)
         .shadow(true)
-        .background_color(tauri::window::Color(10, 10, 10, 255))
+        .background_color(tauri::window::Color(18, 20, 24, 255))
         .skip_taskbar(true)
         .always_on_top(true)
         .visible(false)
@@ -683,10 +706,13 @@ fn toggle_flyout(app: &AppHandle, icon: Rect) {
         let (ax, ay) = (wa.position.x as f64, wa.position.y as f64);
         let (aw, ah) = (wa.size.width as f64, wa.size.height as f64);
         let gap = 12.0 * scale;
-        let x = (cx - fw / 2.0).clamp(ax + gap, ax + aw - fw - gap);
+        let min_x = ax + gap;
+        let max_x = (ax + aw - fw - gap).max(min_x);
+        let x = (cx - fw / 2.0).clamp(min_x, max_x);
         // Панель задач снизу (обычно) — окно над значком, иначе под ним.
-        let y = if cy > ay + ah / 2.0 { ay + ah - fh - gap } else { ay + gap };
+        let y = if cy > ay + ah / 2.0 { (ay + ah - fh - gap).max(ay + gap) } else { ay + gap };
         let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        let _ = w.set_size(tauri::LogicalSize::new(FLYOUT_W, FLYOUT_H));
     }
     set_shown(app, "tray", true);
     let _ = w.set_focus();
@@ -808,6 +834,9 @@ async fn start_engine(app: AppHandle) -> CmdResult<EngineStatus> {
 async fn stop_engine(app: AppHandle) -> CmdResult<EngineStatus> {
     let state = app.state::<AppState>();
     let _guard = state.busy.lock().await;
+    if state.testing.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Дождитесь окончания подбора стратегии".into());
+    }
     state.engine.stop(&app);
     update_tray(&app);
     Ok(state.engine.status())
@@ -843,15 +872,7 @@ fn get_packs(state: State<'_, AppState>) -> CmdResult<Vec<PackInfo>> {
 #[tauri::command]
 async fn save_settings(app: AppHandle, new: Settings) -> CmdResult<Settings> {
     let state = app.state::<AppState>();
-    let _guard = state.busy.lock().await;
-    let old = state.settings.lock().unwrap().clone();
     let mut new = new;
-    if new.window_bounds.is_none() {
-        new.window_bounds = old.window_bounds;
-    }
-    if !tgproxy::valid_secret(&new.tg_proxy_secret) {
-        new.tg_proxy_secret = old.tg_proxy_secret.clone();
-    }
     if new.tg_proxy_port < 1024 {
         return Err("Порт прокси для Telegram должен быть от 1024 до 65535".into());
     }
@@ -864,69 +885,110 @@ async fn save_settings(app: AppHandle, new: Settings) -> CmdResult<Settings> {
     new.warp_custom = util::normalize_domain_vec(&new.warp_custom)?;
     new.warp_exes = util::normalize_exe_vec(&new.warp_exes)?;
     new.warp_license = new.warp_license.trim().to_string();
-    let license_applied = old.warp_license != new.warp_license && !new.warp_license.is_empty();
+
+    // Привязку лицензии WARP+ выполняем вне state.busy, чтобы не блокировать кнопки обхода во время HTTP-запроса.
+    let old_license = state.settings.lock().unwrap().warp_license.clone();
+    let license_applied = old_license != new.warp_license && !new.warp_license.is_empty();
     if license_applied {
         warp::apply_license(&state.paths.root, &new.warp_license).await?;
     }
-    if new.autostart != old.autostart || new.autostart != autostart::is_enabled() {
-        autostart::set(new.autostart)?;
-    }
-    new.save(&state.paths.settings_file())?;
-    *state.settings.lock().unwrap() = new.clone();
-    if old.theme != new.theme {
-        platform::apply_theme(&app, &new.theme);
-    }
-    if old.lang != new.lang {
-        update_tray(&app);
-    }
-    if old.hotkey != new.hotkey {
-        hotkey_apply(&app, new.hotkey);
-    }
 
-    // Перезапускаем обход только если поменялось то, что влияет на winws2.
-    let engine_changed = old.strategy != new.strategy
-        || old.youtube_strategy != new.youtube_strategy
-        || old.youtube != new.youtube
-        || old.discord != new.discord
-        || old.discord_voice != new.discord_voice
-        || old.custom != new.custom
-        || old.custom_mode != new.custom_mode
-        || old.quic != new.quic
-        || old.packs != new.packs
-        || old.warp != new.warp
-        || old.debug_log != new.debug_log
-        || old.custom_strategies != new.custom_strategies
-        || (new.strategy == "custom"
-            && (old.custom_tls != new.custom_tls || old.custom_http != new.custom_http || old.custom_quic != new.custom_quic));
-    if engine_changed {
-        restart_if_running(&app).await?;
+    let (need_warp_apply, warp_restart, need_doh_apply, doh_changed, need_tg_apply, tg_changed, engine_err) = {
+        let _guard = state.busy.lock().await;
+        let old = state.settings.lock().unwrap().clone();
+        if new.window_bounds.is_none() {
+            new.window_bounds = old.window_bounds;
+        }
+        if !tgproxy::valid_secret(&new.tg_proxy_secret) {
+            new.tg_proxy_secret = old.tg_proxy_secret.clone();
+        }
+        if new.autostart != old.autostart || new.autostart != autostart::is_enabled() {
+            autostart::set(new.autostart)?;
+        }
+        new.save(&state.paths.settings_file())?;
+        *state.settings.lock().unwrap() = new.clone();
+        if old.theme != new.theme {
+            platform::apply_theme(&app, &new.theme);
+        }
+        if old.lang != new.lang {
+            update_tray(&app);
+        }
+        if old.hotkey != new.hotkey {
+            hotkey_apply(&app, new.hotkey);
+        }
+
+        // Всегда рассылаем событие сразу после сохранения, чтобы оба окна синхронизировались.
+        let _ = app.emit("settings-changed", new.clone());
+
+        // Перезапускаем обход только если поменялось то, что влияет на winws2 (и не идёт подбор стратегии).
+        let custom_active = new.strategy == "custom" || new.youtube_strategy == "custom";
+        let engine_changed = old.strategy != new.strategy
+            || old.youtube_strategy != new.youtube_strategy
+            || old.youtube != new.youtube
+            || old.discord != new.discord
+            || old.discord_voice != new.discord_voice
+            || old.custom != new.custom
+            || old.custom_mode != new.custom_mode
+            || old.quic != new.quic
+            || old.packs != new.packs
+            || old.warp != new.warp
+            || old.debug_log != new.debug_log
+            || old.custom_strategies != new.custom_strategies
+            || (custom_active
+                && (old.custom_tls != new.custom_tls || old.custom_http != new.custom_http || old.custom_quic != new.custom_quic));
+        let engine_err = if engine_changed && !state.testing.load(std::sync::atomic::Ordering::SeqCst) {
+            restart_if_running(&app).await.err()
+        } else {
+            None
+        };
+        if old.strategy != new.strategy || old.youtube_strategy != new.youtube_strategy || old.quic != new.quic {
+            networks::remember(&app, "manual");
+        }
+
+        let old_need_apps = old.warp_apps || !old.warp_exes.is_empty();
+        let new_need_apps = new.warp_apps || !new.warp_exes.is_empty();
+        let warp_restart = old.warp_port != new.warp_port
+            || old.warp_junk != new.warp_junk
+            || old_need_apps != new_need_apps
+            || license_applied;
+        let need_warp_apply = old.warp != new.warp
+            || (new.warp
+                && (warp_restart
+                    || old.warp_packs != new.warp_packs
+                    || old.warp_custom != new.warp_custom
+                    || old.warp_exes != new.warp_exes));
+        let doh_changed = old.doh_provider != new.doh_provider || old.doh_custom_url != new.doh_custom_url;
+        let need_doh_apply = old.dns_doh != new.dns_doh || (new.dns_doh && doh_changed);
+        let tg_changed = old.tg_proxy_port != new.tg_proxy_port || old.tg_proxy_secret != new.tg_proxy_secret;
+        let need_tg_apply = old.tg_proxy != new.tg_proxy || (new.tg_proxy && tg_changed);
+        (need_warp_apply, warp_restart, need_doh_apply, doh_changed, need_tg_apply, tg_changed, engine_err)
+    };
+
+    // Независимые контуры применяем после освобождения state.busy, чтобы долгий подбор WARP не замораживал UI.
+    let mut first_err = engine_err;
+    if need_doh_apply {
+        if let Err(e) = dns_apply(&app, doh_changed).await {
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
     }
-    if old.strategy != new.strategy || old.youtube_strategy != new.youtube_strategy || old.quic != new.quic {
-        networks::remember(&app, "manual");
+    if need_tg_apply {
+        if let Err(e) = tg_apply(&app, tg_changed).await {
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
     }
-    let _ = app.emit("settings-changed", new.clone());
-    let old_need_apps = old.warp_apps || !old.warp_exes.is_empty();
-    let new_need_apps = new.warp_apps || !new.warp_exes.is_empty();
-    let warp_restart = old.warp_port != new.warp_port
-        || old.warp_junk != new.warp_junk
-        || old_need_apps != new_need_apps
-        || license_applied;
-    if old.warp != new.warp
-        || (new.warp
-            && (warp_restart
-                || old.warp_packs != new.warp_packs
-                || old.warp_custom != new.warp_custom
-                || old.warp_exes != new.warp_exes))
-    {
-        warp_apply(&app, warp_restart).await?;
+    if need_warp_apply {
+        if let Err(e) = warp_apply(&app, warp_restart).await {
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
     }
-    let doh_changed = old.doh_provider != new.doh_provider || old.doh_custom_url != new.doh_custom_url;
-    if old.dns_doh != new.dns_doh || (new.dns_doh && doh_changed) {
-        dns_apply(&app, doh_changed).await?;
-    }
-    let tg_changed = old.tg_proxy_port != new.tg_proxy_port || old.tg_proxy_secret != new.tg_proxy_secret;
-    if old.tg_proxy != new.tg_proxy || (new.tg_proxy && tg_changed) {
-        tg_apply(&app, tg_changed).await?;
+    if let Some(e) = first_err {
+        return Err(e);
     }
     Ok(new)
 }
@@ -955,6 +1017,9 @@ async fn write_list(app: AppHandle, name: String, content: String) -> CmdResult<
     fs::write(&p, normalized).map_err(|e| format!("Не удалось сохранить список: {e}"))?;
     // Списки читаются winws2 только при старте.
     let _guard = state.busy.lock().await;
+    if state.testing.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
     restart_if_running(&app).await
 }
 
@@ -1071,7 +1136,9 @@ async fn add_domain(app: AppHandle, input: String, list: Option<String>) -> CmdR
             msg.push_str(", сервис «Мои сайты» включён");
         }
     }
-    restart_if_running(&app).await?;
+    if !state.testing.load(std::sync::atomic::Ordering::SeqCst) {
+        restart_if_running(&app).await?;
+    }
     Ok(msg)
 }
 
@@ -1295,11 +1362,27 @@ async fn install_engine_update_inner(app: &AppHandle) -> CmdResult<String> {
         return Err("Сейчас идёт подбор стратегии, попробуйте позже".into());
     }
     let was_running = state.engine.is_running();
+    let was_doh = state.dns_guard.is_running();
+    let was_warp = state.warp.is_running();
     state.engine.stop(app);
+    state.dns_guard.stop();
+    if was_warp {
+        state.warp.stop(app);
+    }
+    paths::release_driver();
     let _ = app.emit("engine-update-progress", "Установка…");
     let res = zapret_update::install(&paths, &staging).and_then(|_| paths.apply_arm64_driver());
     if was_running {
         let _ = start_current(app).await;
+    }
+    if was_doh {
+        let _ = dns_apply(app, true).await;
+    }
+    if was_warp {
+        let h = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = warp_apply(&h, true).await;
+        });
     }
     res?;
     let msg = format!("zapret2 обновлён до версии {}", info.latest);
@@ -1536,6 +1619,9 @@ pub fn run() {
                     }
                 });
             }
+            // Безусловно убираем наш устаревший PAC после возможного аварийного завершения,
+            // чтобы сеть не осталась с мёртвым прокси даже если повторный запуск WARP не удастся.
+            warp::cleanup_stale(&handle.state::<AppState>().paths.root);
             if settings.warp {
                 let h = handle.clone();
                 tauri::async_runtime::spawn(async move {
@@ -1543,9 +1629,6 @@ pub fn run() {
                         let _ = h.emit("toast", format!("WARP: {e}"));
                     }
                 });
-            } else {
-                // Наш PAC мог остаться после аварийного завершения.
-                warp::cleanup_stale(&handle.state::<AppState>().paths.root);
             }
             if settings.tg_proxy {
                 let h = handle.clone();

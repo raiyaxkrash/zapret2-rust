@@ -5,7 +5,19 @@ let state = null;
 let strategies = [];
 let report = null;
 let busy = false;
+let busyCount = 0;
 let testing = false;
+let prevExpert = null;
+let dohCustomEditing = false;
+
+function isValidHttpsUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" && u.hostname.length > 0 && !/\s/.test(raw);
+  } catch {
+    return false;
+  }
+}
 
 async function refresh() {
   try {
@@ -65,26 +77,46 @@ function render() {
   const s = state.settings;
   const strat = strategies.find((x) => x.id === s.strategy);
 
-  // статус в навигации
+  // статус в навигации и док 4 контуров
   const ns = $("#navStatus");
-  ns.classList.toggle("on", running && !busy);
+  const dpiOn = running && !busy;
+  const warpOn = !!state.warp?.running && !!state.warp?.connected;
+  const tgOn = !!state.tg_proxy?.running;
+  const dohOn = !!state.dns_guard?.running;
+  ns.classList.toggle("on", dpiOn);
   ns.classList.toggle("busy", busy || testing);
-  $("#navStatusTitle").textContent = testing ? "Подбор стратегии…" : busy ? "Подождите…" : running ? "Обход включён" : "Обход выключен";
+  $("#navStatusTitle").textContent = testing ? "Подбор стратегии…" : busy ? "Подождите…" : running ? "Контуры" : "Обход выключен";
   $("#navStatusSub").textContent = `zapret2 ${state.engine_version || "—"} · v${state.app_version}`;
+  if ($("#brandVer")) $("#brandVer").textContent = `${state.engine_version || "—"} · v${state.app_version}`;
+  const activeCount = [dpiOn, warpOn, tgOn, dohOn].filter(Boolean).length;
+  if ($("#activeContoursCount")) $("#activeContoursCount").textContent = `${activeCount} / 4`;
+  $("#ledDpi")?.classList.toggle("on-dpi", dpiOn);
+  $("#ledDpi")?.classList.toggle("busy", busy || testing);
+  $("#ledWarp")?.classList.toggle("on-warp", warpOn);
+  $("#ledTg")?.classList.toggle("on-tg", tgOn);
+  $("#ledDoh")?.classList.toggle("on-doh", dohOn);
+  $("#navDotWarp")?.classList.toggle("on-warp", warpOn);
+  $("#navDotTg")?.classList.toggle("on-tg", tgOn);
+  if ($("#titlebarHotkey")) $("#titlebarHotkey").hidden = !s.hotkey;
 
-  // главный блок
+  // главный блок DPI
   const power = $("#powerBtn");
-  power.classList.toggle("on", running && !busy);
+  power.classList.toggle("on", dpiOn);
   power.classList.toggle("busy", busy || testing);
-  $(".hero").classList.toggle("on", running && !busy);
+  $(".hero").classList.toggle("on", dpiOn);
+  $("#dpiDeck")?.classList.toggle("is-on", dpiOn);
   $("#heroState").textContent = testing ? "Идёт подбор стратегии" : busy ? (running ? "Перезапуск…" : "Запуск…") : running ? "Обход включён" : "Обход выключен";
   $("#heroSub").textContent = testing
     ? "Дождитесь окончания проверки на странице «Стратегии»"
-    : running ? "Заблокированные сервисы должны открываться" : "Нажмите на сферу, чтобы включить";
+    : running ? "Заблокированные сервисы должны открываться" : "Нажмите на кнопку питания, чтобы включить";
   $("#heroStrategyName").textContent = strat ? strat.name : s.strategy;
   const ytStrat = s.youtube_strategy ? strategies.find((x) => x.id === s.youtube_strategy) : null;
   $("#heroYt").hidden = !ytStrat || !s.youtube;
   $("#heroYtName").textContent = ytStrat ? `YouTube: ${ytStrat.name}` : "";
+  const dpiTargetCount = ["youtube", "discord", "discord_voice", "custom"].filter((k) => !!s[k]).length;
+  if ($("#targetsState")) {
+    $("#targetsState").textContent = dpiOn ? `${dpiTargetCount} активны` : `${dpiTargetCount} готовы`;
+  }
   updateUptime();
 
   const ytSel = $("#ytStrategy");
@@ -115,13 +147,18 @@ function render() {
   if (pf?.arm64 && !pf.testsigning) {
     banners.push(`<div class="infobar warn">${icon("chip")}<div><b>Компьютер на ARM64.</b> Для ARM64 нет подписанного драйвера WinDivert, поэтому Windows загрузит его только в режиме тестовой подписи. ${pf.secure_boot ? "Сначала выключите Secure Boot в настройках UEFI/BIOS, затем включите тестовый режим здесь." : "Включите тестовый режим и перезагрузите компьютер."}</div><button class="btn small" id="armTs"${pf.secure_boot ? " disabled" : ""}>Включить тестовый режим</button></div>`);
   }
-  $("#banners").innerHTML = banners.join("");
-  $("#armTs")?.addEventListener("click", enableTestsigning);
-  $("#killConflicts")?.addEventListener("click", killConflicts);
-  $("#engRetry")?.addEventListener("click", () => { engineDl = { stage: "download", percent: 0, message: "Загрузка zapret2…" }; render(); invoke("download_engine").catch(() => {}); });
-  $("#wdRepick")?.addEventListener("click", () => { watchdogNote = ""; goto("strategies"); runTest(); });
-  $("#wdHide")?.addEventListener("click", () => { watchdogNote = ""; render(); });
-  $$("#banners [data-goto]").forEach((b) => b.addEventListener("click", () => goto(b.dataset.goto)));
+  const bannersEl = $("#banners");
+  const bannersHtml = banners.join("");
+  if (bannersEl.dataset.html !== bannersHtml) {
+    bannersEl.innerHTML = bannersHtml;
+    bannersEl.dataset.html = bannersHtml;
+    $("#armTs")?.addEventListener("click", enableTestsigning);
+    $("#killConflicts")?.addEventListener("click", killConflicts);
+    $("#engRetry")?.addEventListener("click", () => { engineDl = { stage: "download", percent: 0, message: "Загрузка zapret2…" }; render(); invoke("download_engine").catch(() => {}); });
+    $("#wdRepick")?.addEventListener("click", () => { watchdogNote = ""; goto("strategies"); runTest(); });
+    $("#wdHide")?.addEventListener("click", () => { watchdogNote = ""; render(); });
+    $$("#banners [data-goto]").forEach((b) => b.addEventListener("click", () => goto(b.dataset.goto)));
+  }
 
   // переключатели
   $$("input[data-setting]").forEach((inp) => {
@@ -134,19 +171,28 @@ function render() {
   $$("#customMode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === s.custom_mode));
   $$("#themeSel button").forEach((b) => b.classList.toggle("active", b.dataset.theme === (s.theme || "system")));
 
-  // Защита DNS (DoH): провайдер и счётчики
+  // Защита DNS (DoH): провайдер, счётчики и карточка на главной
   const dohRow = $("#dohProviderRow");
+  const dg = state.dns_guard;
+  $("#cardDoh")?.classList.toggle("on-doh", !!s.dns_doh && !!dg?.running);
+  if ($("#dohHomeDesc")) {
+    const provLabels = { auto: "1.1.1.1 / 8.8.8.8", cloudflare: "Cloudflare 1.1.1.1", google: "Google 8.8.8.8", quad9: "Quad9 9.9.9.9", adguard: "AdGuard DNS", custom: "Свой URL" };
+    $("#dohHomeDesc").textContent = !s.dns_doh
+      ? "Системный DNS"
+      : dg?.running ? `${provLabels[s.doh_provider] || provLabels.auto} · IPv4/IPv6` : "Запуск…";
+  }
   if (dohRow) {
     dohRow.hidden = !s.dns_doh;
-    const prov = s.doh_provider || "auto";
+    const prov = dohCustomEditing ? "custom" : (s.doh_provider || "auto");
     if ($("#dohProvider").value !== prov) $("#dohProvider").value = prov;
     $("#dohCustomWrap").hidden = prov !== "custom";
-    if (document.activeElement !== $("#dohCustomUrl")) $("#dohCustomUrl").value = s.doh_custom_url || "";
-    const dg = state.dns_guard;
+    if (document.activeElement !== $("#dohCustomUrl") && !dohCustomEditing) $("#dohCustomUrl").value = s.doh_custom_url || "";
     const desc = $("#dnsDohDesc");
     if (desc) {
       desc.textContent = dg?.running
-        ? `Активно · запросов: ${dg.total} · из кэша: ${dg.cached}` + (dg.fallback ? ` · напрямую: ${dg.fallback}` : "")
+        ? (dg.fallback
+          ? `Активно · запросов: ${dg.total} · из кэша: ${dg.cached} · напрямую: ${dg.fallback}`
+          : `Активно · запросов: ${dg.total} · из кэша: ${dg.cached}`)
         : "Шифрует DNS-запросы через выбранный DoH-сервер, если провайдер подменяет адреса сайтов";
     }
   }
@@ -233,23 +279,35 @@ async function togglePower() {
 }
 $("#powerBtn").addEventListener("click", togglePower);
 
-const ENGINE_KEYS = ["strategy", "youtube_strategy", "packs", "youtube", "discord", "discord_voice", "custom", "custom_mode", "quic", "debug_log", "custom_tls", "custom_http", "custom_quic"];
+const ENGINE_KEYS = ["strategy", "youtube_strategy", "packs", "youtube", "discord", "discord_voice", "custom", "custom_mode", "quic", "warp", "debug_log", "custom_tls", "custom_http", "custom_quic"];
+let saveChain = Promise.resolve(true);
 
-async function saveSettings(patch, { quiet = false } = {}) {
-  const next = { ...state.settings, ...patch };
-  const willRestart = state.status.running && ENGINE_KEYS.some((k) => k in patch);
-  if (willRestart) { busy = true; render(); }
-  if ("theme" in patch) applyAppearance(patch.theme);
-  if ("animations" in patch) applyAppearance(null, null, patch.animations);
-  try {
-    state.settings = await invoke("save_settings", { new: next });
-    if (!quiet && willRestart) toast("Настройки применены, обход перезапущен");
-  } catch (e) {
-    toast(errText(e), "err", 9000);
-  } finally {
-    busy = false;
-    await refresh();
-  }
+function saveSettings(patch, opts = {}) {
+  const run = async () => {
+    const { quiet = false } = opts;
+    if (!state) return false;
+    const next = { ...state.settings, ...patch };
+    const willRestart = state.status.running && !testing && ENGINE_KEYS.some((k) => k in patch);
+    if (willRestart) { busyCount++; busy = true; render(); }
+    if ("theme" in patch) applyAppearance(patch.theme);
+    if ("animations" in patch) applyAppearance(null, null, patch.animations);
+    let ok = false;
+    try {
+      state.settings = await invoke("save_settings", { new: next });
+      if ("autostart" in patch) state.autostart = !!state.settings.autostart;
+      if (!quiet && willRestart) toast("Настройки применены, обход перезапущен");
+      ok = true;
+    } catch (e) {
+      toast(errText(e), "err", 9000);
+    } finally {
+      if (willRestart) { busyCount = Math.max(0, busyCount - 1); busy = busyCount > 0; }
+      await refresh();
+    }
+    return ok;
+  };
+  const p = saveChain.then(run, run);
+  saveChain = p.catch(() => false);
+  return p;
 }
 
 $$("input[data-setting]").forEach((inp) =>
@@ -265,6 +323,7 @@ let others = [];
 async function loadOthers() {
   try { others = await invoke("find_other_bypass"); } catch { others = []; }
   render(); renderOthersSettings();
+  if (wizardOpen()) renderWizOthers();
 }
 function otherNames() {
   const names = [...new Set((others.length ? others.filter((o) => o.running) : []).map((o) => o.product))];
@@ -360,7 +419,12 @@ function renderPacks() {
   const on = new Set(state.settings.packs || []);
   const enabled = packs.filter((p) => on.has(p.id)).length;
   $("#packsCount").textContent = enabled ? ` · включено ${enabled}` : "";
-  box.innerHTML = packs.map((p) => `
+  const navPill = $("#navPacksPill");
+  if (navPill) {
+    navPill.hidden = !enabled;
+    navPill.textContent = String(enabled);
+  }
+  const html = packs.map((p) => `
     <div class="pack ${on.has(p.id) ? "on" : ""}" data-id="${esc(p.id)}" role="button" tabindex="0" title="${esc(p.description)}">
       <div class="pack-top"><span class="pack-ico">${icon(p.icon || "globe")}</span><span class="pack-check">${icon("tick")}</span></div>
       <div class="pack-name">${esc(p.name)}</div>
@@ -370,6 +434,9 @@ function renderPacks() {
         ${p.kind === "ipset" ? "" : `<button class="pack-peek" type="button" data-peek="${esc(p.id)}">Состав</button>`}
       </div>
     </div>`).join("");
+  if (box.dataset.html === html) return;
+  box.innerHTML = html;
+  box.dataset.html = html;
   const togglePack = (el) => {
     const set = new Set(state.settings.packs || []);
     set.has(el.dataset.id) ? set.delete(el.dataset.id) : set.add(el.dataset.id);
@@ -403,6 +470,7 @@ function renderTgProxy() {
   const card = $("#tgCard");
   card.querySelector(".setting").classList.toggle("checked", on);
   card.classList.toggle("on", on && tg.running);
+  $("#cardTg")?.classList.toggle("on-tg", on && tg.running);
   const failed = on && !tg.running && tg.last_error;
   $("#tgActions").hidden = !on || !tg.available;
   $("#tgOpen").hidden = $("#tgCopy").hidden = !tg.running;
@@ -431,10 +499,10 @@ $("#tgRetry").addEventListener("click", async () => {
   $("#tgRetry").disabled = false;
   refresh();
 });
-$("#saveTgPort").addEventListener("click", () => {
+$("#saveTgPort").addEventListener("click", async () => {
   const port = parseInt($("#tgPort").value, 10);
   if (!(port >= 1024 && port <= 65535)) { toast("Порт должен быть числом от 1024 до 65535", "err"); return; }
-  saveSettings({ tg_proxy_port: port }, { quiet: true }).then(() => { if (state.settings.tg_proxy_port === port) toast(`Порт сохранён: ${port}`); });
+  if (await saveSettings({ tg_proxy_port: port }, { quiet: true })) toast(`Порт сохранён: ${port}`);
 });
 listen("tg-proxy-state", () => { if (!busy) refresh(); });
 
@@ -460,7 +528,7 @@ $$(".add-site:not(.site-check):not(.add-warp-site):not(.add-warp-exe)").forEach(
     const msg = await invoke("add_domain", { input: value, list: form.dataset.list });
     toast(msg);
     input.value = "";
-    if (currentList === form.dataset.list && $("#page-lists").classList.contains("active")) loadList(currentList);
+    if (currentList === form.dataset.list && $("#page-lists").classList.contains("active") && !listDirty) loadList(currentList);
     await refresh();
   } catch (err) {
     toast(errText(err), "err");
@@ -532,7 +600,7 @@ function renderStrategies() {
   $("[data-save-custom]", list)?.addEventListener("click", async () => {
     const patch = {};
     $$("[data-custom]", list).forEach((t) => (patch[t.dataset.custom] = t.value.trim()));
-    await saveSettings(patch, { quiet: true });
+    if (!(await saveSettings(patch, { quiet: true }))) return;
     toast("Параметры сохранены");
     loadStrategies();
     loadCommandLine();
@@ -604,11 +672,13 @@ function renderTestRows(runningIndex = -1) {
 }
 
 /** Подбор стратегии; `site` — проверить только этот сайт. */
-async function runTest(site = null) {
+async function runTest(site = null, { throwOnErr = false } = {}) {
   if (testing) return;
   testing = true;
   expandedTestRows.clear();
-  testRows = [{ id: "baseline", name: "Без обхода", result: null }, ...strategies.map((s) => ({ id: s.id, name: s.name, result: null }))];
+  const customUntouched = state?.settings && !state.settings.custom_tls?.trim() && !state.settings.custom_http?.trim() && !state.settings.custom_quic?.trim();
+  const listToTest = strategies.filter((s) => !(s.id === "custom" && customUntouched));
+  testRows = [{ id: "baseline", name: "Без обхода", result: null }, ...listToTest.map((s) => ({ id: s.id, name: s.name, result: null }))];
   $("#testPanel").hidden = false;
   $("#testFoot").hidden = true;
   $("#testTitle").textContent = site ? `Проверка сайта ${site}` : "Подбор стратегии";
@@ -624,8 +694,10 @@ async function runTest(site = null) {
     if (r.site) finishSiteTest(r);
     else { report = r; finishTest(); }
   } catch (e) {
+    renderTestRows(-1);
     toast(errText(e), "err", 9000);
     $("#testSub").textContent = errText(e);
+    if (throwOnErr) throw e;
   } finally {
     testing = false;
     await refresh();
@@ -638,12 +710,13 @@ function finishSiteTest(r) {
   testRows.forEach((row) => {
     row.result = row.id === "baseline" ? r.baseline : r.results.find((x) => x.id === row.id) || row.result;
   });
+  testRows = testRows.filter((row) => row.result);
   renderTestRows(-1);
   $("#testTitle").textContent = `Проверка ${r.site}${r.cancelled ? " остановлена" : " завершена"}`;
   const working = r.results.filter((x) => x.ok > 0);
   let msg;
   if (r.baseline.ok > 0) msg = `${r.site} открывается и без обхода: блокировки нет или она частичная.`;
-  else if (working.length) msg = `${r.site} открывается со стратегиями: ${working.map((x) => `«${x.name}»`).join(", ")}.`;
+  else if (working.length) msg = `${r.site} открывается со стратегиями: ${working.map((x) => `«${I18N.t(x.name)}»`).join(", ")}.`;
   else msg = `${r.site} не открылся ни с одной стратегией. Возможно, сайт заблокирован по IP — попробуйте пустить его через WARP.`;
   const current = working.some((x) => x.id === state.settings.strategy);
   const best = r.results.find((x) => x.id === r.best);
@@ -671,6 +744,7 @@ function finishTest() {
   testRows.forEach((row) => {
     row.result = row.id === "baseline" ? report.baseline : report.results.find((r) => r.id === row.id) || row.result;
   });
+  testRows = testRows.filter((row) => row.result);
   renderTestRows(-1);
   const base = report.baseline;
   const best = report.results.find((r) => r.id === report.best);
@@ -711,10 +785,15 @@ function finishTest() {
     try { await invoke("share_isp_result"); } catch (e) { toast(errText(e), "err"); }
   });
   bindShare();
-  $("#applyBest")?.addEventListener("click", async () => {
-    await saveSettings(patch, { quiet: true });
+  $("#applyBest")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    if (!(await saveSettings(patch, { quiet: true }))) {
+      btn.disabled = false;
+      return;
+    }
     toast("Стратегии применены");
-    if (canShare) { $("#applyBest").outerHTML = shareBtn; bindShare(); } else $("#applyBest")?.remove();
+    if (canShare) { btn.outerHTML = shareBtn; bindShare(); } else btn.remove();
     renderStrategies();
     loadCommandLine();
   });
@@ -758,6 +837,11 @@ function drawTraffic() {
   if (trafHoverIdx == null) {
     $("#trafRx").textContent = trafRx.length ? fmtRate(trafRx[trafRx.length - 1]) : "—";
     $("#trafTx").textContent = trafTx.length ? fmtRate(trafTx[trafTx.length - 1]) : "—";
+  }
+  const peakEl = $("#trafPeak");
+  if (peakEl) {
+    const peak = trafRx.length ? Math.max(...trafRx) : 0;
+    peakEl.textContent = peak > 0 ? `пик ${fmtRate(peak)} · ` : "";
   }
 }
 
@@ -881,13 +965,14 @@ async function runWizard() {
   const needEngine = yt || dc || patch.packs.length > 0 || state.settings.custom;
   let shared = false;
   try {
+    if (!others.length) await loadOthers();
     // Другая программа обхода: переносим её сайты и отключаем, иначе два обхода помешают друг другу.
     if (others.length && needEngine) {
       if (others.some((o) => o.import_user + o.import_exclude > 0)) { try { await invoke("import_other_lists"); } catch {} }
       if (others.some((o) => o.running || o.autostart)) { try { await invoke("kill_conflicts"); } catch {} }
       others = [];
     }
-    await saveSettings(patch, { quiet: true });
+    if (!(await saveSettings(patch, { quiet: true }))) throw new Error("Не удалось сохранить настройки");
     if (needEngine) {
       // Рекомендация для провайдера: пробуем её первой.
       work("Определяем провайдера…", "", 12);
@@ -900,7 +985,8 @@ async function runWizard() {
       let check = await invoke("quick_check");
       if (!wizSummary(check).allOk) {
         work("Подбираем стратегию…", "Каждая стратегия проверяется по очереди", 25);
-        await runTest();
+        report = null;
+        await runTest(null, { throwOnErr: true });
         if (report && (report.best || report.best_youtube)) {
           const p = {};
           if (report.best) p.strategy = report.best;
@@ -970,6 +1056,8 @@ function renderWarp() {
   const exes = (s.warp_exes || []).length;
   const exesMeta = exes ? `, ${exes} ${plural(exes, "программа", "программы", "программ")}` : "";
   $("#warpCard .setting").classList.toggle("checked", on);
+  $("#warpCard").classList.toggle("on", on && w.running);
+  $("#cardWarp")?.classList.toggle("on-warp", on && w.connected);
   $("#warpActions").hidden = !on;
   $("#warpCheck").hidden = !w.running;
   $("#warpRetry").hidden = !failed;
@@ -1028,7 +1116,7 @@ function updateWarpExesCount() {
 $("#warpCustom").addEventListener("input", (e) => { e.target.dataset.dirty = "1"; updateWarpCustomCount(); });
 $("#warpCustomSave").addEventListener("click", async () => {
   const list = $("#warpCustom").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-  await saveSettings({ warp_custom: list }, { quiet: true });
+  if (!(await saveSettings({ warp_custom: list }, { quiet: true }))) return;
   delete $("#warpCustom").dataset.dirty;
   $("#warpCustom").value = (state.settings.warp_custom || []).join("\n");
   updateWarpCustomCount();
@@ -1039,6 +1127,7 @@ $("#addWarpSite").addEventListener("submit", async (e) => {
   const input = $("#addWarpSite input");
   const val = input.value.trim();
   if (!val) return;
+  if ($("#warpCustom").dataset.dirty && !confirm(I18N.t("Есть несохранённые изменения. Отбросить их?"))) return;
   const btn = $("#addWarpSite button");
   btn.disabled = true;
   try {
@@ -1056,7 +1145,7 @@ $("#addWarpSite").addEventListener("submit", async (e) => {
 $("#warpExes")?.addEventListener("input", (e) => { e.target.dataset.dirty = "1"; updateWarpExesCount(); });
 $("#warpExesSave")?.addEventListener("click", async () => {
   const list = $("#warpExes").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-  await saveSettings({ warp_exes: list }, { quiet: true });
+  if (!(await saveSettings({ warp_exes: list }, { quiet: true }))) return;
   delete $("#warpExes").dataset.dirty;
   $("#warpExes").value = (state.settings.warp_exes || []).join("\n");
   updateWarpExesCount();
@@ -1075,6 +1164,7 @@ $("#addWarpExe")?.addEventListener("submit", async (e) => {
   const input = $("#warpExeInput");
   const val = input.value.trim();
   if (!val) return;
+  if ($("#warpExes")?.dataset.dirty && !confirm(I18N.t("Есть несохранённые изменения. Отбросить их?"))) return;
   const btn = $("#addWarpExe button");
   btn.disabled = true;
   try {
@@ -1089,18 +1179,19 @@ $("#addWarpExe")?.addEventListener("submit", async (e) => {
     btn.disabled = false;
   }
 });
-$("#saveWarpPort").addEventListener("click", () => {
+$("#saveWarpPort").addEventListener("click", async () => {
   const port = parseInt($("#warpPort").value, 10);
   if (!(port >= 1024 && port <= 65535)) { toast("Порт должен быть числом от 1024 до 65535", "err"); return; }
-  saveSettings({ warp_port: port }, { quiet: true }).then(() => { if (state.settings.warp_port === port) toast(`Порт сохранён: ${port}`); });
+  if (await saveSettings({ warp_port: port }, { quiet: true })) toast(`Порт сохранён: ${port}`);
 });
 $("#saveWarpLicense")?.addEventListener("click", async () => {
   const lic = $("#warpLicense").value.trim();
   const btn = $("#saveWarpLicense");
   btn.disabled = true;
   try {
-    await saveSettings({ warp_license: lic }, { quiet: true });
-    if (state.settings.warp_license === lic) toast(lic ? "Ключ WARP+ применён" : "Ключ WARP+ очищен");
+    if (await saveSettings({ warp_license: lic }, { quiet: true })) {
+      toast(lic ? "Ключ WARP+ применён" : "Ключ WARP+ очищен");
+    }
   } finally {
     btn.disabled = false;
   }
@@ -1178,7 +1269,7 @@ $("#diagRun").addEventListener("click", async () => {
       else if (act === "strategies") { if (!state.settings.expert) await saveSettings({ expert: true }, { quiet: true }); goto("strategies"); runTest(); }
       else if (act === "warp") goto("warp");
       else if (act === "kill_conflicts") { await killConflicts(); $("#diagRun").click(); }
-      else if (act === "enable_doh") { await saveSettings({ dns_doh: true }, { quiet: true }); toast("Защита DNS (DoH) включена"); $("#diagRun").click(); }
+      else if (act === "enable_doh") { if (await saveSettings({ dns_doh: true }, { quiet: true })) { toast("Защита DNS (DoH) включена"); $("#diagRun").click(); } }
       else if (act === "repair_windivert") {
         try { const msg = await invoke("repair_windivert"); toast(msg); }
         catch (e) { toast(errText(e), "err"); }
@@ -1197,7 +1288,7 @@ $("#diagRun").addEventListener("click", async () => {
 $("#diagCopy").addEventListener("click", () => {
   const mark = { good: "OK", warn: "!", bad: "X", info: "-" };
   const text = [`Zapret2 GUI ${state?.app_version || ""}, zapret2 ${state?.engine_version || "-"}`,
-    ...diagReport.map((d) => `[${mark[d.status]}] ${d.title}: ${d.detail}${d.advice ? ` (${d.advice})` : ""}`)].join(String.fromCharCode(10));
+    ...diagReport.map((d) => `[${mark[d.status]}] ${I18N.t(d.title)}: ${I18N.t(d.detail)}${d.advice ? ` (${I18N.t(d.advice)})` : ""}`)].join(String.fromCharCode(10));
   navigator.clipboard.writeText(text).then(() => toast("Отчёт скопирован"));
 });
 
@@ -1220,20 +1311,30 @@ function renderIsp() {
     + (hintName && !applied ? `<span class="isp-hint">Для него обычно работает «${esc(hintName)}»</span><button class="btn small" id="applyIsp">Применить</button>` : "")
     + (hintName && applied ? `<span class="isp-hint">Выбрана рекомендуемая стратегия</span>` : "");
   el.hidden = false;
+  const tbNet = $("#titlebarNet");
+  if (tbNet) {
+    tbNet.innerHTML = `${icon("globe")}<span data-no-i18n>${esc(name)}${isp.isp.asn ? ` · AS${isp.isp.asn}` : ""}</span>`;
+    tbNet.hidden = false;
+  }
   $("#applyIsp")?.addEventListener("click", async () => {
-    await saveSettings({ strategy: h.strategy, youtube_strategy: h.youtube_strategy || "" }, { quiet: true });
+    if (!(await saveSettings({ strategy: h.strategy, youtube_strategy: h.youtube_strategy || "" }, { quiet: true }))) return;
     toast("Применена стратегия для вашего провайдера");
     renderStrategies(); loadCommandLine(); renderIsp();
   });
 }
 
-/* Простой режим: скрытые разделы не показываются в меню; если открыт такой, уходим на главную. */
+/* Простой режим: скрываем экспертные разделы в меню, но не выкидываем пользователя
+   с уже открытой страницы стратегий/журнала или просмотра состава набора. */
 function applyMode(s) {
   const simple = !s.expert;
+  const turnedSimple = prevExpert === true && simple;
+  prevExpert = !!s.expert;
   document.body.classList.toggle("simple", simple);
-  const open = $(".nav-item.active");
-  if (simple && open?.classList.contains("expert-only")) goto("home");
-  if (simple && currentList !== "user" && $("#page-lists").classList.contains("active")) loadList("user");
+  if (turnedSimple) {
+    const open = $(".nav-item.active");
+    if (open?.classList.contains("expert-only") && !testing) goto("home");
+    if (currentList !== "user" && !currentList.startsWith("pack:") && $("#page-lists").classList.contains("active")) loadList("user");
+  }
 }
 
 /* История стратегий в текущей сети: можно вернуть прежнюю. */
@@ -1285,7 +1386,7 @@ listen("test-progress", ({ payload: p }) => {
   }
   $("#testCount").textContent = `${Math.min(p.index, p.total)} / ${p.total}`;
   $("#testBar").style.width = `${Math.round((Math.min(p.index, p.total) / p.total) * 100)}%`;
-  renderTestRows(p.result ? -1 : p.index);
+  renderTestRows(p.result || p.index >= testRows.length ? -1 : p.index);
 });
 
 /* ===================================================================== lists */
@@ -1489,23 +1590,27 @@ listen("app-update-available", ({ payload }) => {
 });
 $("#dohProvider")?.addEventListener("change", async () => {
   const v = $("#dohProvider").value;
+  dohCustomEditing = v === "custom";
   $("#dohCustomWrap").hidden = v !== "custom";
-  if (v !== "custom" || /^https:\/\//.test($("#dohCustomUrl").value.trim())) {
-    await saveSettings({ doh_provider: v }, { quiet: true });
-    toast("Сервер DoH обновлён");
+  if (v !== "custom") {
+    if (await saveSettings({ doh_provider: v }, { quiet: true })) toast("Сервер DoH обновлён");
+  } else if (isValidHttpsUrl($("#dohCustomUrl").value.trim())) {
+    dohCustomEditing = false;
+    if (await saveSettings({ doh_provider: v, doh_custom_url: $("#dohCustomUrl").value.trim() }, { quiet: true })) toast("Сервер DoH обновлён");
   }
 });
 $("#saveDohCustom")?.addEventListener("click", async () => {
   const v = $("#dohCustomUrl").value.trim();
-  if (!/^https:\/\//.test(v)) return toast("Адрес должен начинаться с https://", "err");
-  await saveSettings({ doh_provider: "custom", doh_custom_url: v }, { quiet: true });
-  toast("Сервер DoH обновлён");
+  if (!isValidHttpsUrl(v)) return toast("Адрес должен начинаться с https://", "err");
+  if (await saveSettings({ doh_provider: "custom", doh_custom_url: v }, { quiet: true })) {
+    dohCustomEditing = false;
+    toast("Сервер DoH обновлён");
+  }
 });
 $("#saveUpdateUrl").addEventListener("click", async () => {
   const v = $("#updateUrl").value.trim();
-  if (v && !/^https:\/\//.test(v)) return toast("Адрес должен начинаться с https://", "err");
-  await saveSettings({ app_update_url: v }, { quiet: true });
-  toast("Источник обновлений сохранён");
+  if (v && !isValidHttpsUrl(v)) return toast("Адрес должен начинаться с https://", "err");
+  if (await saveSettings({ app_update_url: v }, { quiet: true })) toast("Источник обновлений сохранён");
 });
 
 $("#openDataDir").addEventListener("click", () => invoke("open_folder", { which: "root" }));
@@ -1521,6 +1626,7 @@ $("#importBackupFile")?.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   e.target.value = "";
   if (!file) return;
+  if (file.size > 5 * 1024 * 1024) { toast("Файл резервной копии повреждён или не подходит", "err"); return; }
   try {
     const json = await file.text();
     const msg = await invoke("import_backup", { json });
@@ -1564,6 +1670,7 @@ listen("settings-changed", ({ payload }) => {
   if (!state) return;
   const strategyChanged = state.settings.strategy !== payload.strategy;
   state.settings = payload;
+  state.autostart = !!payload.autostart;
   applyAppearance(payload.theme, null, payload.animations);
   I18N.sync(payload.lang, state.platform?.lang);
   render();
@@ -1583,7 +1690,7 @@ listen("engine-download", ({ payload }) => {
 /* Сторож: сервисы перестали открываться. */
 let watchdogNote = "";
 listen("strategy-broken", ({ payload: b }) => {
-  const names = b.services.map((s) => SERVICE_NAMES[s] || packs.find((p) => p.id === s)?.name || s).join(", ");
+  const names = b.services.map((s) => I18N.t(SERVICE_NAMES[s] || packs.find((p) => p.id === s)?.name || s)).join(", ");
   if (b.repicked && b.fixed) {
     watchdogNote = "";
     toast(`${names}: перестали открываться, Zapret2 подобрал новую стратегию`);
@@ -1607,6 +1714,7 @@ onVisible(() => { if (!busy) refresh(); });
   await refresh();
   await loadStrategies();
   await loadPacks();
+  loadIsp();
   try { (await invoke("get_logs")).forEach((l) => logLine(l, false)); } catch {}
   sampleTraffic();
   if (state?.testing) { testing = true; render(); }

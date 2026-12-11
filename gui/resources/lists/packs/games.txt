@@ -3,7 +3,6 @@
 steampowered.com
 steamcommunity.com
 steamstatic.com
-steamcontent.com
 steamserver.net
 steamusercontent.com
 steam-chat.com

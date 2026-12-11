@@ -116,6 +116,7 @@ pub async fn register() -> Result<Account, String> {
         "warp_enabled": true,
     });
     let c = reqwest::Client::builder()
+        .no_proxy()
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(20))
         .build()
@@ -158,6 +159,7 @@ pub async fn bind_license(acc: &Account, license: &str) -> Result<(), String> {
         return Ok(());
     }
     let c = reqwest::Client::builder()
+        .no_proxy()
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(20))
         .build()

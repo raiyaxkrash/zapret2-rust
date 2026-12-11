@@ -344,6 +344,8 @@ struct Running {
     pass_out: HandleGuard,
     provider: String,
     endpoints: Vec<String>,
+    /// Домен пользовательского DoH-сервера (если задан не IP), чтобы не перехватывать собственный DNS-запрос.
+    bypass_host: Option<String>,
     cache: Mutex<DnsCache>,
     inflight: Mutex<HashMap<(String, u16), Arc<Notify>>>,
     sem: Arc<Semaphore>,
@@ -357,6 +359,7 @@ struct Running {
 #[derive(Default)]
 pub struct DnsGuard {
     state: Mutex<Option<Arc<Running>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl DnsGuard {
@@ -397,6 +400,9 @@ impl DnsGuard {
         let pass_out = dll.open("false", PRIORITY_DNS_PASSTHROUGH, FLAG_SEND_ONLY, "WinDivert (DNS)")?;
         let endpoints = doh_endpoints(provider, custom_url);
         let first_upstream = endpoints.first().cloned().unwrap_or_default();
+        let bypass_host = (provider == "custom")
+            .then(|| custom_url_host(custom_url))
+            .flatten();
 
         let running = Arc::new(Running {
             stop: AtomicBool::new(false),
@@ -406,6 +412,7 @@ impl DnsGuard {
             pass_out,
             provider: provider.to_string(),
             endpoints,
+            bypass_host,
             cache: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT_DOH)),
@@ -417,7 +424,8 @@ impl DnsGuard {
         });
         *self.state.lock().unwrap() = Some(running.clone());
 
-        std::thread::spawn(move || recv_loop(running, capture));
+        let join = std::thread::spawn(move || recv_loop(running, capture));
+        *self.thread.lock().unwrap() = Some(join);
         Ok(())
     }
 
@@ -426,6 +434,9 @@ impl DnsGuard {
             r.stop.store(true, Ordering::Relaxed);
             r.dll.shutdown(&r.capture);
         }
+        if let Some(t) = self.thread.lock().unwrap().take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -433,6 +444,20 @@ impl Drop for DnsGuard {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn custom_url_host(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?;
+    if host_port.starts_with('[') {
+        return None;
+    }
+    let host = host_port.split(':').next()?.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.parse::<IpAddr>().is_ok() {
+        return None;
+    }
+    Some(host)
 }
 
 fn recv_loop(r: Arc<Running>, capture: Arc<HandleGuard>) {
@@ -534,6 +559,12 @@ async fn handle_dns_packet(r: &Running, pkt: Vec<u8>, addr: Addr) {
         passthrough();
         return;
     };
+    if let Some(host) = &r.bypass_host {
+        if qname == *host || qname.ends_with(&format!(".{host}")) {
+            passthrough();
+            return;
+        }
+    }
     r.total.fetch_add(1, Ordering::Relaxed);
 
     let txid = [dns_msg[0], dns_msg[1]];

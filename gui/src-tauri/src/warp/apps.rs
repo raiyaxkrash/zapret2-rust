@@ -178,8 +178,11 @@ fn socket_event_ipv4(addr: &Addr) -> Option<(u32, Ipv4Addr)> {
     if addr.flags & ADDR_IPV6 != 0 {
         return None;
     }
-    let pid = u32::from_ne_bytes(addr.rest[16..20].try_into().ok()?);
-    let remote_host_order = u32::from_ne_bytes(addr.rest[36..40].try_into().ok()?);
+    // В WINDIVERT_DATA_SOCKET первые 8 байт union (EndpointId) попадают в if_idx + sub_if_idx,
+    // поэтому addr.rest начинается со смещения 8 (ParentEndpointId: 0..8, ProcessId: 8..12,
+    // LocalAddr[4]: 12..28, RemoteAddr[4]: 28..44).
+    let pid = u32::from_ne_bytes(addr.rest[8..12].try_into().ok()?);
+    let remote_host_order = u32::from_ne_bytes(addr.rest[28..32].try_into().ok()?);
     let ip = Ipv4Addr::from(remote_host_order);
     (!ip.is_unspecified() && !ip.is_loopback() && !ip.is_private() && !ip.is_link_local()).then_some((pid, ip))
 }
@@ -283,6 +286,7 @@ struct Inner {
     capture: Mutex<Option<(String, Arc<H>)>>,
     ips: Mutex<IpSet>,
     flows: Mutex<HashMap<(u8, u16), Flow>>,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     log: Box<dyn Fn(String) + Send + Sync>,
 }
 
@@ -303,10 +307,19 @@ impl Redirector {
         let dll = Dll::load(&dll_path)?;
         let send = dll.open("false", PRIORITY, FLAG_SEND_ONLY, "WinDivert")?;
         let dns = Arc::new(dll.open("inbound and !loopback and udp.SrcPort == 53", PRIORITY, FLAG_DIVERT, "WinDivert")?);
-        let sock = dll
-            .open_layer("outbound and !loopback and (tcp or udp.DstPort != 53)", LAYER_SOCKET, 0, FLAG_SNIFF_RECV_ONLY, "WinDivert")
-            .ok()
-            .map(Arc::new);
+        let sock = match dll.open_layer(
+            "!loopback and event == CONNECT and (protocol == 6 or (protocol == 17 and remotePort != 53))",
+            LAYER_SOCKET,
+            0,
+            FLAG_SNIFF_RECV_ONLY,
+            "WinDivert (socket)",
+        ) {
+            Ok(h) => Some(Arc::new(h)),
+            Err(e) => {
+                log(format!("WARP для .exe: {e}"));
+                None
+            }
+        };
         let inner = Arc::new(Inner {
             dll,
             tunnel,
@@ -319,13 +332,14 @@ impl Redirector {
             capture: Mutex::new(None),
             ips: Mutex::new(IpSet::default()),
             flows: Mutex::new(HashMap::new()),
+            threads: Mutex::new(Vec::new()),
             log: Box::new(log),
         });
         let i = inner.clone();
-        std::thread::spawn(move || dns_loop(&i, dns));
+        inner.threads.lock().unwrap().push(std::thread::spawn(move || dns_loop(&i, dns)));
         if let Some(sh) = sock {
             let i2 = inner.clone();
-            std::thread::spawn(move || socket_loop(&i2, sh));
+            inner.threads.lock().unwrap().push(std::thread::spawn(move || socket_loop(&i2, sh)));
         }
         let r = Redirector(inner);
         r.reseed();
@@ -372,6 +386,10 @@ impl Redirector {
             i.dll.shutdown(&h);
         }
         i.send.lock().unwrap().take();
+        let handles: Vec<_> = i.threads.lock().unwrap().drain(..).collect();
+        for t in handles {
+            let _ = t.join();
+        }
     }
 }
 
@@ -404,7 +422,9 @@ fn reopen(inner: &Arc<Inner>) {
             Ok(h) => {
                 let h = Arc::new(h);
                 let (i, h2) = (inner.clone(), h.clone());
-                std::thread::spawn(move || capture_loop(&i, h2));
+                let mut threads = inner.threads.lock().unwrap();
+                threads.retain(|t| !t.is_finished());
+                threads.push(std::thread::spawn(move || capture_loop(&i, h2)));
                 Some((f, h))
             }
             Err(e) => {
@@ -602,5 +622,16 @@ mod tests {
         assert!(f.contains("ip.DstAddr != 162.159.192.1"));
         assert!(f.contains("udp.DstPort != 53"));
         assert!(build_filter(&IpSet::default(), None).0.is_none());
+    }
+
+    #[test]
+    fn socket_event_parses_pid_and_ipv4_at_union_offsets() {
+        let mut addr = Addr::default();
+        // ProcessId at union offset 16 -> rest[8..12]
+        addr.rest[8..12].copy_from_slice(&4242u32.to_ne_bytes());
+        // RemoteAddr[0] at union offset 36 -> rest[28..32] (host byte order)
+        let ip = Ipv4Addr::new(162, 159, 135, 233);
+        addr.rest[28..32].copy_from_slice(&u32::from(ip).to_ne_bytes());
+        assert_eq!(socket_event_ipv4(&addr), Some((4242, ip)));
     }
 }

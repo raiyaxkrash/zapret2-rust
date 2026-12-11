@@ -92,15 +92,15 @@ unsafe impl Sync for HandleGuard {}
 impl Dll {
     /// Загружает WinDivert.dll (с кэшированием по пути, чтобы не плодить счётчик LoadLibraryW).
     pub fn load(path: &Path) -> Result<Dll, String> {
-        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Dll>>> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let cache = dll_cache();
+        let load_path = crate::util::short_path_or_same(path);
         if let Ok(g) = cache.lock() {
-            if let Some(dll) = g.get(path) {
+            if let Some((dll, _)) = g.get(&load_path) {
                 return Ok(*dll);
             }
         }
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let wide: Vec<u16> = load_path.as_os_str().encode_wide().chain(Some(0)).collect();
         let lib = unsafe { LoadLibraryW(wide.as_ptr()) };
         if lib.is_null() {
             return Err(format!("Не удалось загрузить {}", path.display()));
@@ -118,9 +118,21 @@ impl Dll {
             }
         };
         if let Ok(mut g) = cache.lock() {
-            g.insert(path.to_path_buf(), dll);
+            g.insert(load_path, (dll, lib as usize));
         }
         Ok(dll)
+    }
+
+    /// Выгружает все кэшированные модули WinDivert.dll (вызывать только после закрытия всех хендлов).
+    pub fn unload_all() {
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        if let Ok(mut g) = dll_cache().lock() {
+            for (_, (_, lib)) in g.drain() {
+                unsafe {
+                    let _ = FreeLibrary(lib as *mut c_void);
+                }
+            }
+        }
     }
 
     pub fn open_layer(&self, filter: &str, layer: i32, priority: i16, flags: u64, tag: &str) -> Result<HandleGuard, String> {
@@ -150,6 +162,11 @@ impl Dll {
     pub fn shutdown(&self, h: &HandleGuard) {
         unsafe { (self.shutdown)(h.h, SHUTDOWN_BOTH) };
     }
+}
+
+fn dll_cache() -> &'static Mutex<HashMap<PathBuf, (Dll, usize)>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Dll, usize)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub fn sum16(data: &[u8], mut acc: u32) -> u32 {

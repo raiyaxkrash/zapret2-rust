@@ -288,6 +288,9 @@ async fn handshake(acc: &Account, endpoint: SocketAddr, mask: Mask, quic: Option
         let left = deadline.saturating_duration_since(Instant::now());
         let n = match tokio::time::timeout(left, udp.recv(&mut buf)).await {
             Ok(Ok(n)) => n,
+            // На Windows connected UDP-сокет получает WSAECONNRESET (10054) от ICMP Unreachable
+            // (например, на шумовые пакеты маскировки) — игнорируем и продолжаем ждать ответ.
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset || e.raw_os_error() == Some(10054) => continue,
             Ok(Err(e)) => return Err(e.to_string()),
             Err(_) => break,
         };
@@ -338,7 +341,13 @@ async fn try_route(acc: &Account, addr: SocketAddr, route: &Route, opts: &Option
 /// «точка × маскировка». Каждое проверяется настоящей загрузкой через туннель: так
 /// ловится блокировка, при которой рукопожатие проходит, а данные обрываются.
 pub async fn start(acc: &Account, opts: &Options, log: impl Fn(String)) -> Result<(Arc<Tunnel>, Route), String> {
-    let resolve = |ep: String| async move { tokio::net::lookup_host(&ep).await.ok().and_then(|mut a| a.find(|x| x.is_ipv4())) };
+    let resolve = |ep: String| async move {
+        tokio::time::timeout(Duration::from_secs(4), tokio::net::lookup_host(&ep))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .and_then(|mut a| a.find(|x| x.is_ipv4()))
+    };
 
     if let Some(pref) = &opts.preferred {
         if opts.auto || pref.mask == Mask::Plain {
@@ -412,14 +421,7 @@ pub fn mask_name(m: Mask) -> &'static str {
 /// рукопожатие и первые килобайты, а дальше обрывают соединение.
 pub async fn probe(t: &Arc<Tunnel>) -> Result<(), String> {
     const BYTES: usize = 65_536;
-    let ip = tokio::net::lookup_host("speed.cloudflare.com:80")
-        .await
-        .map_err(|e| e.to_string())?
-        .find_map(|a| match a {
-            SocketAddr::V4(v) => Some(v),
-            _ => None,
-        })
-        .ok_or("speed.cloudflare.com: адрес не найден")?;
+    let ip = super::proxy::resolve("speed.cloudflare.com", 80).await?;
     let check = async {
         let mut c = t.connect(ip).await?;
         let req = format!("GET /__down?bytes={BYTES} HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n");
@@ -517,7 +519,13 @@ async fn stack_loop(udp: UdpSocket, mut wg: Wg, local: Ipv4Addr, mut cmd_rx: mps
         let delay = iface.poll_delay(now(), &sockets).map(|d| Duration::from_micros(d.total_micros())).unwrap_or(Duration::from_millis(50));
         tokio::select! {
             r = udp.recv(&mut udp_buf) => {
-                let Ok(n) = r else { break };
+                let n = match r {
+                    Ok(n) => n,
+                    // На Windows ICMP Port/Host Unreachable вызывает WSAECONNRESET (10054) на UDP-сокете;
+                    // не обрываем туннель из-за разового ICMP.
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset || e.raw_os_error() == Some(10054) => continue,
+                    Err(_) => break,
+                };
                 stats.rx.fetch_add(n as u64, Ordering::Relaxed);
                 stats.last_rx.store(crate::util::now_unix(), Ordering::Relaxed);
                 if n >= 4 { udp_buf[1..4].fill(0); }
@@ -626,6 +634,7 @@ async fn stack_loop(udp: UdpSocket, mut wg: Wg, local: Ipv4Addr, mut cmd_rx: mps
                     active.insert(p.handle, Active { to_client: p.to_client, from_client: p.from_client, pending_out: Vec::new(), client_closed: false });
                 } else {
                     sockets.get_mut::<tcp::Socket>(p.handle).abort();
+                    sockets.remove(p.handle);
                 }
             } else if state == tcp::State::Closed || timed_out {
                 let p = pending.swap_remove(i);

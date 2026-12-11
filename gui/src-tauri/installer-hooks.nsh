@@ -14,4 +14,9 @@
 !macro NSIS_HOOK_PREUNINSTALL
   nsExec::Exec 'taskkill /F /IM winws2.exe'
   nsExec::Exec 'schtasks /Delete /TN "Zapret2 GUI" /F'
+  ; Если после аварийного завершения остался наш PAC-прокси WARP — убираем его, чтобы не сломать интернет.
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "AutoConfigURL"
+  StrCpy $1 $0 17
+  StrCmp $1 "http://127.0.0.1:" 0 +2
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "AutoConfigURL"
 !macroend
