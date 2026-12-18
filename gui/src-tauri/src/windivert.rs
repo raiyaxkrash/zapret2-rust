@@ -231,11 +231,30 @@ pub fn query_service(name: &str) -> ServiceState {
     ServiceState::Unknown
 }
 
-/// Проверяет, указывает ли журнал winws2 на отключённую/зависшую службу WinDivert (код 1058).
-pub fn is_disabled_error(lines: &[String]) -> bool {
-    let joined = lines.join("\n").to_ascii_lowercase();
-    joined.contains("the service cannot be started, either because it is disabled")
-        || (joined.contains("windivert") && joined.contains("error opening filter") && joined.contains("1058"))
+pub const FWP_E_IN_USE: u32 = 0x8032_000A;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterError {
+    InUse,
+    Disabled,
+}
+
+/// winws2 может напечатать только текст Windows, а в коде выхода оставить младший байт.
+/// Отдельное число 10 не позволяет отличить FWP_E_IN_USE от других ошибок.
+pub fn filter_error(line: &str) -> Option<FilterError> {
+    let text = line.to_ascii_lowercase();
+    let (_, reason) = text.split_once("windivert: error opening filter:")?;
+    let mut codes = reason.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+    if reason.contains("the object is referenced by other objects")
+        || reason.contains("на него ссылаются другие объекты")
+        || codes.clone().any(|s| matches!(s, "fwp_e_in_use" | "0x8032000a" | "2150760458" | "-2144206838"))
+    {
+        Some(FilterError::InUse)
+    } else if reason.contains("the service cannot be started, either because it is disabled") || codes.any(|s| s == "1058") {
+        Some(FilterError::Disabled)
+    } else {
+        None
+    }
 }
 
 /// Пытается восстановить службу WinDivert и зависимую службу BFE (Base Filtering Engine).
@@ -291,12 +310,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_disabled_windivert_error() {
-        let lines = vec![
-            "Loaded 14 hosts from lists/youtube.txt".into(),
-            "windivert: error opening filter: The service cannot be started, either because it is disabled or because it has no enabled devices associated with it.".into(),
-        ];
-        assert!(is_disabled_error(&lines));
-        assert!(!is_disabled_error(&["cannot access hostlist file 'lists/youtube.txt'".into()]));
+    fn identifies_filter_errors_without_confusing_them_with_service_failures() {
+        for reason in [
+            "The object is referenced by other objects so cannot be deleted.",
+            "The object is referenced by other objects, so it cannot be deleted.",
+            "Этот объект не может быть удален, так как на него ссылаются другие объекты.",
+            "FWP_E_IN_USE",
+            "error 0x8032000A",
+            "2150760458",
+            "-2144206838",
+        ] {
+            let line = format!("windivert: error opening filter: {reason}");
+            assert_eq!(filter_error(&line), Some(FilterError::InUse), "{reason}");
+        }
+        for reason in ["The service cannot be started, either because it is disabled or because it has no enabled devices associated with it.", "1058"] {
+            let line = format!("WinDivert: error opening filter: {reason}");
+            assert_eq!(filter_error(&line), Some(FilterError::Disabled));
+        }
+        for line in [
+            "Loaded 1058 hosts from lists/youtube.txt",
+            "[app] Фильтр WinDivert занят (FWP_E_IN_USE, 0x8032000A).",
+            "windivert: error opening filter: 10",
+            "windivert: error opening filter: 0x80320010",
+            "windivert: error opening filter: Access is denied.",
+            "windivert: error opening filter: 10581",
+        ] {
+            assert_eq!(filter_error(line), None, "{line}");
+        }
     }
 }

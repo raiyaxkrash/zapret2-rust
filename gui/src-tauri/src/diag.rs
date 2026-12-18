@@ -277,6 +277,8 @@ pub async fn run(app: AppHandle) -> Vec<DiagItem> {
             "Сбросьте службу кнопкой «Починить WinDivert». Если после этого ошибка останется — перезагрузите ПК и проверьте антивирус.",
             "repair_windivert",
         ));
+    } else if state.engine.filter_was_busy() {
+        out.push(item("Драйвер WinDivert", "warn", crate::StartError::FilterInUse.to_string(), ""));
     } else {
         out.push(item("Драйвер WinDivert", "good", "Служба BFE работает, WinDivert готов к запуску", ""));
     }

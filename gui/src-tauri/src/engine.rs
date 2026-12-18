@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::Path,
     process::{Child, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     thread,
     time::Duration,
 };
@@ -14,6 +14,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::util::{hidden_command, join_args, now_unix};
+use crate::windivert::{self, FilterError};
+use crate::StartError;
 
 /// Job Object с флагом KILL_ON_JOB_CLOSE: дескриптор живёт, пока жив наш процесс.
 /// Когда приложение завершается (в том числе аварийно), Windows закрывает
@@ -70,13 +72,39 @@ const MAX_LOG: usize = 3000;
 /// Процессы, которые тоже используют WinDivert и мешают работе.
 const CONFLICTING: &[&str] = crate::others::PROCESSES;
 
+/// Только stdout/stderr одной попытки. Потоки чтения могут пережить сам процесс.
+#[derive(Default)]
+pub struct StartupOutput {
+    pub filter: Option<FilterError>,
+    pub tail: VecDeque<String>,
+    pub initialized: bool,
+}
+
+impl StartupOutput {
+    fn record(&mut self, line: &str) {
+        self.initialized |= line.contains("windivert initialized");
+        if self.filter.is_none() {
+            self.filter = windivert::filter_error(line);
+        }
+        if self.tail.len() == 6 {
+            self.tail.pop_front();
+        }
+        self.tail.push_back(line.to_owned());
+    }
+}
+
+enum Startup {
+    Running(u64),
+    Failed(StartupOutput),
+}
+
 #[derive(Default)]
 struct Inner {
     child: Option<Child>,
     since: Option<u64>,
     stopping: bool,
     generation: u64,
-    last_error: Option<String>,
+    last_error: Option<StartError>,
     command_line: String,
 }
 
@@ -115,7 +143,7 @@ impl Engine {
         EngineStatus {
             running,
             since: if running { g.since } else { None },
-            last_error: g.last_error.clone(),
+            last_error: g.last_error.as_ref().map(ToString::to_string),
             command_line: g.command_line.clone(),
             pid,
         }
@@ -149,9 +177,8 @@ impl Engine {
         let _ = app.emit("engine-state", self.status());
     }
 
-    /// Запускает winws2. Возвращается сразу после старта процесса;
-    /// проверку того, что он не упал, делает вызывающий код.
-    pub fn start(self: &Arc<Self>, app: &AppHandle, exe: &Path, cwd: &Path, args: &[String]) -> Result<(), String> {
+    /// Монитор получает процесс только после проверки запуска.
+    pub async fn start(self: &Arc<Self>, app: &AppHandle, exe: &Path, cwd: &Path, args: &[String]) -> Result<Option<StartupOutput>, String> {
         self.stop(app);
         if !exe.exists() {
             return Err(format!("Не найден {}", exe.display()));
@@ -159,7 +186,7 @@ impl Engine {
         let cmdline = format!("winws2.exe {}", join_args(args));
         self.log(app, format!("[app] Запуск: {cmdline}"));
 
-        let mut child = hidden_command(&exe.to_string_lossy())
+        let child = hidden_command(&exe.to_string_lossy())
             .args(args)
             .current_dir(cwd)
             .stdin(Stdio::null())
@@ -170,12 +197,33 @@ impl Engine {
         // Если наше приложение упадёт, Windows сама завершит winws2.
         job::attach(&child);
 
-        if let Some(out) = child.stdout.take() {
-            self.spawn_reader(app.clone(), out);
+        let me = Arc::clone(self);
+        let handle = app.clone();
+        match self.check_startup(child, cmdline, move |line| me.log(&handle, line)).await? {
+            Startup::Running(generation) => {
+                self.spawn_monitor(app.clone(), generation);
+                self.emit_state(app);
+                Ok(None)
+            }
+            Startup::Failed(failure) => {
+                // При ошибке открытия фильтра процесс может ещё завершать работу.
+                self.stop(app);
+                Ok(Some(failure))
+            }
         }
-        if let Some(err) = child.stderr.take() {
-            self.spawn_reader(app.clone(), err);
-        }
+    }
+
+    async fn check_startup(
+        &self,
+        mut child: Child,
+        cmdline: String,
+        log: impl Fn(String) + Clone + Send + 'static,
+    ) -> Result<Startup, String> {
+        let output = Arc::new(Mutex::new(StartupOutput::default()));
+        let readers = [
+            Self::spawn_reader(child.stdout.take().unwrap(), Arc::downgrade(&output), log.clone()),
+            Self::spawn_reader(child.stderr.take().unwrap(), Arc::downgrade(&output), log),
+        ];
 
         let generation = {
             let mut g = self.inner.lock().unwrap();
@@ -187,13 +235,63 @@ impl Engine {
             g.generation += 1;
             g.generation
         };
-        self.spawn_monitor(app.clone(), generation);
-        self.emit_state(app);
-        Ok(())
+        // Сохраняем минимум 800 мс для ранних ошибок Lua. На медленных ПК ждём
+        // инициализации фильтра до 4 с, в том числе при загрузке больших ipset.
+        for poll in 1..=40 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let exited = {
+                let mut g = self.inner.lock().unwrap();
+                if g.generation != generation {
+                    return Err("Запуск winws2 отменён".into());
+                }
+                let status = g.child.as_mut().unwrap().try_wait().map_err(|e| e.to_string())?;
+                if status.is_some() {
+                    g.child = None;
+                    g.since = None;
+                }
+                status
+            };
+            if let Some(status) = exited {
+                // Код выхода уже доступен, но последняя строка ещё может быть в канале.
+                for _ in 0..20 {
+                    if readers.iter().all(thread::JoinHandle::is_finished) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let mut failure = std::mem::take(&mut *output.lock().unwrap());
+                if status.code().map(|n| n as u32) == Some(windivert::FWP_E_IN_USE) {
+                    failure.filter = Some(FilterError::InUse);
+                }
+                return Ok(Startup::Failed(failure));
+            }
+            if poll >= 8 {
+                let mut startup = output.lock().unwrap();
+                if startup.filter.is_some() {
+                    return Ok(Startup::Failed(std::mem::take(&mut *startup)));
+                }
+                if startup.initialized {
+                    break;
+                }
+            }
+        }
+        Ok(Startup::Running(generation))
     }
 
-    fn spawn_reader<R: Read + Send + 'static>(self: &Arc<Self>, app: AppHandle, stream: R) {
-        let me = Arc::clone(self);
+    pub(crate) fn set_start_error(&self, app: &AppHandle, error: StartError) {
+        self.inner.lock().unwrap().last_error = Some(error);
+        self.emit_state(app);
+    }
+
+    pub fn filter_was_busy(&self) -> bool {
+        matches!(self.inner.lock().unwrap().last_error, Some(StartError::FilterInUse))
+    }
+
+    fn spawn_reader(
+        stream: impl Read + Send + 'static,
+        output: Weak<Mutex<StartupOutput>>,
+        log: impl Fn(String) + Send + 'static,
+    ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             let mut reader = BufReader::new(stream);
             let mut buf = Vec::new();
@@ -204,12 +302,15 @@ impl Engine {
                     Ok(_) => {
                         let line = String::from_utf8_lossy(&buf).trim_end().to_string();
                         if !line.is_empty() {
-                            me.log(&app, line);
+                            if let Some(output) = output.upgrade() {
+                                output.lock().unwrap().record(&line);
+                            }
+                            log(line);
                         }
                     }
                 }
             }
-        });
+        })
     }
 
     fn spawn_monitor(self: &Arc<Self>, app: AppHandle, generation: u64) {
@@ -233,7 +334,7 @@ impl Engine {
                         g.since = None;
                         if !g.stopping {
                             let msg = format!("winws2 неожиданно завершился (код {}). Подробности в журнале.", st.code().unwrap_or(-1));
-                            g.last_error = Some(msg);
+                            g.last_error = Some(StartError::Other(msg));
                             // Падение сразу после запуска — это ошибка настроек, а не сбой:
                             // такие случаи не перезапускаем.
                             crashed_after_work = worked >= 10;
@@ -289,5 +390,78 @@ impl Engine {
                 (CONFLICTING.contains(&lname.as_str()) && Some(pid) != own).then_some(Conflict { name, pid })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    // Короткоживущий процесс с такими же каналами, как у winws2, без загрузки драйвера.
+    async fn failed_process(engine: &Engine, command: &str) -> StartupOutput {
+        let child = hidden_command("cmd.exe")
+            .args(["/d", "/c"])
+            .raw_arg(command)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let Startup::Failed(failure) = engine.check_startup(child, "test".into(), |_| {}).await.unwrap() else {
+            panic!("test process did not exit");
+        };
+        assert!(!engine.is_running());
+        failure
+    }
+
+    #[tokio::test]
+    async fn startup_uses_only_the_current_childs_output() {
+        let engine = Engine::default();
+        let busy = failed_process(
+            &engine,
+            "echo Loaded 16346 ip/subnets & echo windivert: error opening filter: The object is referenced by other objects so cannot be deleted. 1>&2 & exit /b 10",
+        ).await;
+        assert_eq!(busy.filter, Some(FilterError::InUse));
+        assert_eq!(busy.tail.len(), 2);
+
+        let unrelated = failed_process(&engine, "echo bad preset 1>&2 & exit /b 10").await;
+        assert_eq!(unrelated.filter, None);
+        assert_eq!(unrelated.tail, ["bad preset"]);
+
+        let code_only = failed_process(&engine, "exit /b -2144206838").await;
+        assert_eq!(code_only.filter, Some(FilterError::InUse));
+        assert!(code_only.tail.is_empty());
+    }
+
+    #[test]
+    fn late_stdout_cannot_hide_a_filter_error() {
+        let mut failure = StartupOutput::default();
+        failure.record("windivert: error opening filter: FWP_E_IN_USE");
+        for i in 0..10 {
+            failure.record(&format!("list {i}"));
+        }
+        assert_eq!(failure.filter, Some(FilterError::InUse));
+        assert_eq!(failure.tail.len(), 6);
+        assert_eq!(failure.tail[0], "list 4");
+    }
+
+    #[tokio::test]
+    async fn slow_list_loading_does_not_count_as_a_successful_start() {
+        let engine = Engine::default();
+        let mut child = hidden_command("cmd.exe")
+            .args(["/d", "/c"])
+            .raw_arg("echo loading plain text list & set /p wait= & echo windivert: error opening filter: FWP_E_IN_USE 1>&2 & exit /b 10")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let finish_loading = async move {
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            drop(input);
+        };
+        let (result, ()) = tokio::join!(engine.check_startup(child, "test".into(), |_| {}), finish_loading);
+        assert!(matches!(result, Ok(Startup::Failed(StartupOutput { filter: Some(FilterError::InUse), .. }))));
     }
 }

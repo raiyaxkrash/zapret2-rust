@@ -121,10 +121,7 @@ async fn check_once(app: &AppHandle, tracker: &mut Tracker, last_action: &mut Op
     let _ = app.emit("toast", "Сервисы перестали открываться. Zapret2 подбирает стратегию заново, это займёт около минуты.");
     let before = crate::networks::Entry::from_settings(&settings, "rollback");
     let worked_before = services.values().filter(|ok| **ok).count();
-    let report = {
-        let _guard = state.busy.lock().await;
-        tester::run(app.clone(), None).await
-    };
+    let report = tester::run(app.clone(), None).await;
     let fixed = match report {
         Ok(rep) if rep.best.is_some() || rep.best_youtube.is_some() => {
             if let Err(e) = crate::apply_report(app, &rep).await {
@@ -143,7 +140,8 @@ async fn check_once(app: &AppHandle, tracker: &mut Tracker, last_action: &mut Op
         Ok(_) => false,
         Err(e) => {
             state.engine.log(app, format!("[app] Сторож: подбор не удался: {e}"));
-            false
+            let _ = app.emit("toast", e);
+            return;
         }
     };
     state.engine.log(app, if fixed { "[app] Сторож: новая стратегия применена, сервисы снова открываются" } else { "[app] Сторож: подходящая стратегия не найдена" });

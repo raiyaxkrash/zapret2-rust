@@ -188,70 +188,150 @@ async fn repair_windivert(app: AppHandle) -> CmdResult<String> {
     res
 }
 
-/// Запускает winws2 с указанной стратегией и проверяет, что он не упал сразу.
-pub async fn start_with(app: &AppHandle, settings: &Settings, strategy_id: &str, youtube_id: Option<&str>) -> CmdResult<()> {
+#[derive(Clone, Debug)]
+pub(crate) enum StartError {
+    FilterInUse,
+    Other(String),
+}
+
+impl From<String> for StartError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FilterInUse => f.write_str("Фильтр WinDivert занят (FWP_E_IN_USE, 0x8032000A). Закройте другие программы, использующие WinDivert, и повторите запуск. Если ошибка повторится, перезагрузите компьютер."),
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+enum Recovery {
+    Wait(Duration),
+    RepairService,
+}
+
+#[derive(Default)]
+struct StartupRetries {
+    waits: usize,
+    repaired: bool,
+}
+
+impl StartupRetries {
+    fn next(&mut self, failure: engine::StartupOutput) -> Result<Recovery, StartError> {
+        use windivert::FilterError;
+        match failure.filter {
+            Some(FilterError::InUse) => {
+                // После выхода winws2 Windows может ещё освобождать фильтр. Службу не трогаем.
+                let delay = [400, 1200].get(self.waits).copied().ok_or(StartError::FilterInUse)?;
+                self.waits += 1;
+                Ok(Recovery::Wait(Duration::from_millis(delay)))
+            }
+            Some(FilterError::Disabled) if !self.repaired => {
+                self.repaired = true;
+                Ok(Recovery::RepairService)
+            }
+            _ => {
+                let mut error = String::from("winws2 не запустился.");
+                if !failure.tail.is_empty() {
+                    error.push_str(" Последние строки журнала:\n");
+                    error.push_str(&Vec::from(failure.tail).join("\n"));
+                }
+                if failure.filter == Some(FilterError::Disabled) {
+                    error.push_str("\n\nСлужба WinDivert или BFE отключена/заблокирована. Перезагрузите ПК, проверьте исключения антивируса или запустите «Диагностику».");
+                }
+                Err(StartError::Other(error))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use windivert::FilterError;
+
+    fn failure(filter: FilterError) -> engine::StartupOutput {
+        engine::StartupOutput { filter: Some(filter), ..Default::default() }
+    }
+
+    #[test]
+    fn busy_filter_only_waits_twice() {
+        let mut retries = StartupRetries::default();
+        for ms in [400, 1200] {
+            assert!(matches!(
+                retries.next(failure(FilterError::InUse)),
+                Ok(Recovery::Wait(delay)) if delay == Duration::from_millis(ms)
+            ));
+        }
+        assert!(matches!(retries.next(failure(FilterError::InUse)), Err(StartError::FilterInUse)));
+        assert!(!retries.repaired);
+    }
+
+    #[test]
+    fn disabled_service_is_repaired_once_and_other_errors_are_not_retried() {
+        let mut retries = StartupRetries::default();
+        assert!(matches!(retries.next(failure(FilterError::Disabled)), Ok(Recovery::RepairService)));
+        assert!(matches!(retries.next(failure(FilterError::Disabled)), Err(StartError::Other(_))));
+        assert!(matches!(retries.next(failure(FilterError::InUse)), Ok(Recovery::Wait(_))));
+        let unrelated = engine::StartupOutput { tail: ["bad preset".into()].into(), ..Default::default() };
+        assert!(matches!(retries.next(unrelated), Err(StartError::Other(msg)) if msg.ends_with("bad preset")));
+    }
+}
+
+/// При подборе одна стратегия применяется ко всем сервисам, включая YouTube.
+pub(crate) async fn start_with(app: &AppHandle, settings: &Settings, trial: Option<&str>) -> Result<(), StartError> {
     ensure_engine(app).await?;
     let state = app.state::<AppState>();
     state.paths.ensure_lists()?;
-    let args = args_for(&state.paths, settings, strategy_id, youtube_id)?;
+    let args = args_for(&state.paths, settings, trial.unwrap_or(&settings.strategy), trial)?;
     let conflicts = state.engine.conflicts();
     if !conflicts.is_empty() {
         let names: Vec<_> = conflicts.iter().map(|c| c.name.clone()).collect();
         return Err(format!(
             "Уже запущены другие программы обхода ({}). Закройте их кнопкой «Отключить» на главном экране.",
             names.join(", ")
-        ));
+        )
+        .into());
     }
 
     let winws_path = util::short_path_or_same(&state.paths.winws());
     let cwd_path = util::short_path_or_same(&state.paths.root);
-    for attempt in 0..2 {
-        state.engine.start(app, &winws_path, &cwd_path, &args)?;
-        let mut failed_tail: Option<Vec<String>> = None;
-        for _ in 0..8 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if !state.engine.status().running {
-                let tail: Vec<String> = state.engine.logs().into_iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
-                failed_tail = Some(tail);
-                break;
-            }
-        }
-        let Some(tail) = failed_tail else {
+    let mut retries = StartupRetries::default();
+    let cancelled = || trial.is_some() && state.cancel_test.load(std::sync::atomic::Ordering::SeqCst);
+    while !cancelled() {
+        let Some(failure) = state.engine.start(app, &winws_path, &cwd_path, &args).await? else {
             return Ok(());
         };
-        if attempt == 0 && windivert::is_disabled_error(&tail) {
-            state
-                .engine
-                .log(app, "[app] Служба WinDivert отключена или повреждена — пробую восстановить автоматически…");
-            let repair = tokio::task::spawn_blocking(windivert::repair_service)
-                .await
-                .map_err(|e| e.to_string())?;
-            match repair {
-                Ok(msg) => {
-                    state.engine.log(app, format!("[app] {msg} Повторяю запуск…"));
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    continue;
-                }
-                Err(e) => return Err(e),
+        if cancelled() {
+            break;
+        }
+        match retries.next(failure) {
+            Ok(Recovery::Wait(delay)) => {
+                state.engine.log(app, format!("[app] Фильтр WinDivert занят (FWP_E_IN_USE). Повторяю запуск через {} мс…", delay.as_millis()));
+                tokio::time::sleep(delay).await;
+            }
+            Ok(Recovery::RepairService) => {
+                state.engine.log(app, "[app] Служба WinDivert отключена или повреждена — пробую восстановить автоматически…");
+                let msg = tokio::task::spawn_blocking(windivert::repair_service).await.map_err(|e| e.to_string())??;
+                state.engine.log(app, format!("[app] {msg} Повторяю запуск…"));
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Err(error) => {
+                state.engine.set_start_error(app, error.clone());
+                return Err(error);
             }
         }
-        let hint = if windivert::is_disabled_error(&tail) {
-            "\n\nСлужба WinDivert или BFE отключена/заблокирована. Перезагрузите ПК, проверьте исключения антивируса или запустите «Диагностику»."
-        } else {
-            ""
-        };
-        return Err(format!(
-            "winws2 не запустился. {}{}",
-            if tail.is_empty() { String::new() } else { format!("Последние строки журнала:\n{}", tail.join("\n")) },
-            hint
-        ));
     }
-    Ok(())
+    Err(StartError::Other("Запуск winws2 отменён".into()))
 }
 
 async fn start_current(app: &AppHandle) -> CmdResult<()> {
     let settings = app.state::<AppState>().settings.lock().unwrap().clone();
-    let r = start_with(app, &settings, &settings.strategy, None).await;
+    let r = start_with(app, &settings, None).await.map_err(|e| e.to_string());
     if let Err(e) = &r {
         let state = app.state::<AppState>();
         state.engine.log(app, format!("[app] Ошибка: {e}"));
@@ -326,7 +406,8 @@ async fn restore_strategy(app: AppHandle, at: u64) -> CmdResult<()> {
 }
 
 async fn restart_if_running(app: &AppHandle) -> CmdResult<()> {
-    if app.state::<AppState>().engine.is_running() {
+    let state = app.state::<AppState>();
+    if !state.testing.load(std::sync::atomic::Ordering::SeqCst) && state.engine.is_running() {
         start_current(app).await
     } else {
         Ok(())
@@ -1178,10 +1259,6 @@ async fn run_strategy_test(app: AppHandle, site: Option<String>) -> CmdResult<Te
         Some(s) => Some(util::normalize_domain(&s)?),
         None => None,
     };
-    {
-        let state = app.state::<AppState>();
-        let _guard = state.busy.lock().await;
-    }
     let r = tester::run(app.clone(), site).await;
     update_tray(&app);
     r

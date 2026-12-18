@@ -685,6 +685,7 @@ async function runTest(site = null, { throwOnErr = false } = {}) {
   $("#testSub").textContent = site
     ? "Сайт проверяется без обхода и с каждой стратегией по очереди."
     : "Каждая стратегия запускается по очереди, и проверяется, открываются ли сайты. Это займёт около минуты.";
+  $("#testCount").textContent = "";
   $("#testBar").style.width = "0%";
   if (site) $("#testPanel").scrollIntoView({ behavior: "smooth", block: "start" });
   renderTestRows(0);
@@ -694,9 +695,12 @@ async function runTest(site = null, { throwOnErr = false } = {}) {
     if (r.site) finishSiteTest(r);
     else { report = r; finishTest(); }
   } catch (e) {
+    testRows = testRows.filter((row) => row.result);
     renderTestRows(-1);
-    toast(errText(e), "err", 9000);
-    $("#testSub").textContent = errText(e);
+    $("#testTitle").textContent = site ? `Проверка ${site} остановлена` : "Подбор остановлен";
+    const message = errText(e);
+    $("#testSub").textContent = message;
+    toast(message, "err", 9000);
     if (throwOnErr) throw e;
   } finally {
     testing = false;

@@ -9,7 +9,12 @@ use std::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{paths::first_domains, presets::Presets, settings::Settings, AppState};
+use crate::{
+    paths::first_domains,
+    presets::{Presets, Strategy},
+    settings::Settings,
+    AppState, StartError,
+};
 
 /// Сколько байт ответа нужно получить, чтобы считать сайт доступным.
 /// ТСПУ часто пропускает начало соединения и обрывает его после ~16 КБ.
@@ -277,12 +282,15 @@ fn pick(results: &[StrategyResult], score: impl Fn(&StrategyResult) -> usize) ->
 /// `site` — проверить только этот домен (проверка конкретного сайта).
 pub async fn run(app: AppHandle, site: Option<String>) -> Result<TestReport, String> {
     let state = app.state::<AppState>();
-    if state.testing.swap(true, Ordering::SeqCst) {
-        return Err("Подбор уже выполняется".into());
+    {
+        // Ручной запуск и подбор не должны одновременно занять движок.
+        let _guard = state.busy.lock().await;
+        if state.testing.swap(true, Ordering::SeqCst) {
+            return Err("Подбор уже выполняется".into());
+        }
+        state.cancel_test.store(false, Ordering::SeqCst);
     }
-    state.cancel_test.store(false, Ordering::SeqCst);
     let res = run_inner(&app, site).await;
-    let state = app.state::<AppState>();
     state.testing.store(false, Ordering::SeqCst);
     res
 }
@@ -312,39 +320,90 @@ async fn run_inner(app: &AppHandle, site: Option<String>) -> Result<TestReport, 
         .into_iter()
         .filter(|s| !(s.id == "custom" && custom_untouched))
         .collect();
-    let total = strategies.len() + 1;
-
     state.engine.stop(app);
+    let result = run_trials(app, &settings, &strategies, &urls, site).await;
+    if let Err(e) = &result {
+        state.engine.log(app, format!("[app] Подбор остановлен: {e}"));
+    }
+    // Возвращаем прежний режим даже при ошибке фильтра во время подбора или проверки QUIC.
+    if was_running {
+        if let Err(e) = crate::start_with(app, &saved, None).await {
+            state.engine.log(app, format!("[app] Не удалось вернуть обход: {e}"));
+            if matches!(e, StartError::FilterInUse) {
+                return Err(e.to_string());
+            }
+        }
+    }
+
+    let report = result?;
+    // Отчёт о проверке одного сайта не заменяет общий отчёт подбора.
+    if report.site.is_none() {
+        *state.last_report.lock().unwrap() = Some(report.clone());
+    }
+    Ok(report)
+}
+
+enum TrialStart {
+    Running,
+    Cancelled,
+    Failed(String),
+}
+
+fn classify_start(result: Result<(), StartError>, cancelled: bool) -> Result<TrialStart, String> {
+    match result {
+        _ if cancelled => Ok(TrialStart::Cancelled),
+        // Занятый фильтр мешает всем стратегиям. Записывать для них ноль успешных проверок нельзя.
+        Err(e @ StartError::FilterInUse) => Err(e.to_string()),
+        Err(StartError::Other(e)) => Ok(TrialStart::Failed(e)),
+        Ok(()) => Ok(TrialStart::Running),
+    }
+}
+
+async fn start_trial(app: &AppHandle, settings: &Settings, id: &str) -> Result<TrialStart, String> {
+    let state = app.state::<AppState>();
+    let start = crate::start_with(app, settings, Some(id)).await;
+    let result = classify_start(start, state.cancel_test.load(Ordering::SeqCst));
+    if !matches!(result, Ok(TrialStart::Running)) {
+        state.engine.stop(app);
+    }
+    result
+}
+
+async fn run_trials(
+    app: &AppHandle,
+    settings: &Settings,
+    strategies: &[Strategy],
+    urls: &[(String, String)],
+    site: Option<String>,
+) -> Result<TestReport, String> {
+    let state = app.state::<AppState>();
+    let total = strategies.len() + 1;
     state.engine.log(app, format!("[app] Подбор стратегии: {} адресов, {} стратегий", urls.len(), strategies.len()));
 
     let _ = app.emit("test-progress", Progress { index: 0, total, current: "Проверка без обхода", result: None });
-    let baseline = run_checks("baseline", "Без обхода", &urls).await;
+    let baseline = run_checks("baseline", "Без обхода", urls).await;
     let _ = app.emit("test-progress", Progress { index: 1, total, current: "", result: Some(&baseline) });
 
     let mut results = Vec::new();
-    let mut cancelled = false;
     for (i, s) in strategies.iter().enumerate() {
         if state.cancel_test.load(Ordering::SeqCst) {
-            cancelled = true;
             break;
         }
         let _ = app.emit("test-progress", Progress { index: i + 1, total, current: &s.name, result: None });
-        // Проверяемая стратегия применяется ко всем сервисам, включая YouTube.
-        let r = match crate::start_with(app, &settings, &s.id, Some(&s.id)).await {
-            Ok(()) => {
-                let r = run_checks(&s.id, &s.name, &urls).await;
+        let r = match start_trial(app, settings, &s.id).await? {
+            TrialStart::Running => {
+                let r = run_checks(&s.id, &s.name, urls).await;
                 state.engine.stop(app);
                 r
             }
-            Err(e) => {
-                state.engine.stop(app);
-                summarize(&s.id, &s.name, vec![], urls.len(), Some(e))
-            }
+            TrialStart::Cancelled => break,
+            TrialStart::Failed(e) => summarize(&s.id, &s.name, vec![], urls.len(), Some(e)),
         };
-        state.engine.log(
-            app,
-            format!("[app] {}: {}/{} (YouTube {}/{})", r.name, r.ok, r.total, r.yt_ok, r.yt_total),
-        );
+        let message = match &r.error {
+            Some(e) => format!("[app] {}: {e}", r.name),
+            None => format!("[app] {}: {}/{} (YouTube {}/{})", r.name, r.ok, r.total, r.yt_ok, r.yt_total),
+        };
+        state.engine.log(app, message);
         let _ = app.emit("test-progress", Progress { index: i + 2, total, current: "", result: Some(&r) });
         results.push(r);
     }
@@ -357,10 +416,10 @@ async fn run_inner(app: &AppHandle, site: Option<String>) -> Result<TestReport, 
 
     // Реальная проверка QUIC (UDP:443) для YouTube при активной лучшей стратегии:
     // если TCP к YouTube открывается, а UDP:443 не отвечает — рекомендуем отключить QUIC.
-    if !cancelled && site.is_none() && settings.quic && has_yt {
+    if !state.cancel_test.load(Ordering::SeqCst) && site.is_none() && settings.quic && has_yt {
         if let Some(cid) = best_youtube.as_deref().or(best.as_deref()) {
             let _ = app.emit("test-progress", Progress { index: total, total, current: "Проверка QUIC (UDP 443)", result: None });
-            if crate::start_with(app, &settings, cid, Some(cid)).await.is_ok() {
+            if matches!(start_trial(app, settings, cid).await?, TrialStart::Running) {
                 let (q1, q2) = tokio::join!(
                     probe_quic_udp("www.youtube.com"),
                     probe_quic_udp("redirector.googlevideo.com"),
@@ -376,25 +435,23 @@ async fn run_inner(app: &AppHandle, site: Option<String>) -> Result<TestReport, 
         }
     }
 
-    if was_running {
-        let id = saved.strategy.clone();
-        if let Err(e) = crate::start_with(app, &saved, &id, None).await {
-            state.engine.log(app, format!("[app] Не удалось вернуть обход: {e}"));
-        }
-    }
-
-    let is_site = site.is_some();
-    let report = TestReport { baseline, results, best, best_youtube, recommend_quic_off, cancelled, site };
-    // Отчёт о проверке одного сайта не заменяет общий отчёт подбора.
-    if !is_site {
-        *state.last_report.lock().unwrap() = Some(report.clone());
-    }
-    Ok(report)
+    let cancelled = state.cancel_test.load(Ordering::SeqCst);
+    Ok(TestReport { baseline, results, best, best_youtube, recommend_quic_off, cancelled, site })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_filter_aborts_selection_instead_of_scoring_a_strategy() {
+        let error = StartError::FilterInUse.to_string();
+        assert_eq!(classify_start(Err(StartError::FilterInUse), false).err(), Some(error));
+        assert!(matches!(classify_start(Err(StartError::FilterInUse), true), Ok(TrialStart::Cancelled)));
+        assert!(matches!(classify_start(Err(StartError::Other("bad preset".into())), false), Ok(TrialStart::Failed(_))));
+        assert!(matches!(classify_start(Ok(()), true), Ok(TrialStart::Cancelled)));
+        assert!(matches!(classify_start(Ok(()), false), Ok(TrialStart::Running)));
+    }
 
     #[test]
     fn detects_isp_block_redirects() {
