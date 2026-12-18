@@ -20,7 +20,7 @@ async function loadStrategies() {
 async function refresh(reloadStrats = false) {
   try {
     st = await invoke("get_state");
-    applyAppearance(st.settings.theme, st.platform, st.settings.animations);
+    applyAppearance(st.settings.theme, st.platform, st.settings.animations, st.settings.dark_material);
     I18N.sync(st.settings.lang, st.platform?.lang);
     if (!strategies.length || reloadStrats) await loadStrategies();
     render();
@@ -126,7 +126,7 @@ listen("settings-changed", async ({ payload }) => {
   if (!st) return;
   const customChanged = JSON.stringify(st.settings.custom_strategies || []) !== JSON.stringify(payload.custom_strategies || []);
   st.settings = payload;
-  applyAppearance(payload.theme, null, payload.animations);
+  applyAppearance(payload.theme, null, payload.animations, payload.dark_material);
   I18N.sync(payload.lang, st.platform?.lang);
   if (customChanged) await loadStrategies();
   render();

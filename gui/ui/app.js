@@ -5,6 +5,7 @@ let state = null;
 let strategies = [];
 let report = null;
 let busy = false;
+let stopping = false;
 let busyCount = 0;
 let testing = false;
 let prevExpert = null;
@@ -23,7 +24,7 @@ async function refresh() {
   try {
     state = await invoke("get_state");
     testing = state.testing;
-    applyAppearance(state.settings.theme, state.platform, state.settings.animations);
+    applyAppearance(state.settings.theme, state.platform, state.settings.animations, state.settings.dark_material);
     I18N.sync(state.settings.lang, state.platform?.lang);
     render();
   } catch (e) {
@@ -62,7 +63,7 @@ function goto(page) {
   if (page === "strategies") { loadCommandLine(); loadIsp(); loadNetHistory(); }
   if (page === "settings") loadOthers();
   if (page === "warp") { loadWarpPacks(); loadRunningApps(); }
-  if (page === "lists") loadList(currentList);
+  if (page === "lists") loadList(state?.settings.expert || currentList.startsWith("pack:") ? currentList : "user");
   if (page === "logs") scrollLog();
 }
 $$(".nav-item").forEach((b) => b.addEventListener("click", () => goto(b.dataset.page)));
@@ -105,18 +106,16 @@ function render() {
   power.classList.toggle("busy", busy || testing);
   $(".hero").classList.toggle("on", dpiOn);
   $("#dpiDeck")?.classList.toggle("is-on", dpiOn);
-  $("#heroState").textContent = testing ? "Идёт подбор стратегии" : busy ? (running ? "Перезапуск…" : "Запуск…") : running ? "Обход включён" : "Обход выключен";
-  $("#heroSub").textContent = testing
-    ? "Дождитесь окончания проверки на странице «Стратегии»"
-    : running ? "Заблокированные сервисы должны открываться" : "Нажмите на кнопку питания, чтобы включить";
+  $("#heroState").textContent = testing ? "Идёт подбор стратегии"
+    : busy ? (stopping ? "Остановка…" : running ? "Перезапуск…" : "Запуск…")
+    : running ? "Zapret запущен" : "Zapret остановлен";
+  $("#powerLabel").textContent = running ? "Остановить" : "Запустить";
+  power.disabled = busy || testing;
+  syncProbes();
   $("#heroStrategyName").textContent = strat ? strat.name : s.strategy;
   const ytStrat = s.youtube_strategy ? strategies.find((x) => x.id === s.youtube_strategy) : null;
   $("#heroYt").hidden = !ytStrat || !s.youtube;
   $("#heroYtName").textContent = ytStrat ? `YouTube: ${ytStrat.name}` : "";
-  const dpiTargetCount = ["youtube", "discord", "discord_voice", "custom"].filter((k) => !!s[k]).length;
-  if ($("#targetsState")) {
-    $("#targetsState").textContent = dpiOn ? `${dpiTargetCount} активны` : `${dpiTargetCount} готовы`;
-  }
   updateUptime();
 
   const ytSel = $("#ytStrategy");
@@ -262,17 +261,19 @@ everyWhileVisible(1000, updateUptime);
 async function togglePower() {
   if (busy || testing || !state) return;
   if (!state.status.running && state.conflicts.length && !(await confirmDisableOthers())) return;
+  stopping = state.status.running;
   busy = true; render();
   try {
-    if (state.status.running) await invoke("stop_engine");
+    if (stopping) await invoke("stop_engine");
     else {
       await invoke("start_engine");
       toast("Обход включён");
-      setTimeout(runQuickCheck, 1200);
+      autoProbe = setTimeout(() => { if (state?.status.running) runQuickCheck(); }, 1200);
     }
   } catch (e) {
     toast(errText(e), "err", 9000);
   } finally {
+    stopping = false;
     busy = false;
     await refresh();
   }
@@ -289,7 +290,7 @@ function saveSettings(patch, opts = {}) {
     const next = { ...state.settings, ...patch };
     const willRestart = state.status.running && !testing && ENGINE_KEYS.some((k) => k in patch);
     if (willRestart) { busyCount++; busy = true; render(); }
-    if ("theme" in patch) applyAppearance(patch.theme);
+    if ("theme" in patch || "dark_material" in patch) applyAppearance(patch.theme, null, undefined, patch.dark_material);
     if ("animations" in patch) applyAppearance(null, null, patch.animations);
     let ok = false;
     try {
@@ -315,6 +316,9 @@ $$("input[data-setting]").forEach((inp) =>
 );
 $$("#customMode button").forEach((b) => b.addEventListener("click", () => saveSettings({ custom_mode: b.dataset.mode })));
 $$("#themeSel button").forEach((b) => b.addEventListener("click", () => saveSettings({ theme: b.dataset.theme })));
+$$("[data-material]").forEach((b) => b.addEventListener("click", () => {
+  saveSettings({ dark_material: b.dataset.material });
+}));
 $$("#langSel button").forEach((b) => b.addEventListener("click", () => saveSettings({ lang: b.dataset.lang })));
 $("#ytStrategy").addEventListener("change", (e) => saveSettings({ youtube_strategy: e.target.value }).then(loadCommandLine));
 
@@ -372,37 +376,91 @@ async function importOthers() {
 /* ===================================================================== доступность сервисов */
 const SERVICE_NAMES = { youtube: "YouTube", discord: "Discord", custom: "Мои сайты" };
 let checking = false;
+let autoProbe, probeContext;
+let probeRevision = 0;
+
+// Invalidate measurements when the process or its selected services change.
+function syncProbes() {
+  const { status, settings } = state;
+  const context = JSON.stringify([status.running, status.since, testing, busy,
+    ...ENGINE_KEYS.map(key => settings[key])]);
+  if (context !== probeContext) {
+    if (busy || testing || !status.running) clearTimeout(autoProbe);
+    probeContext = context;
+    probeRevision++;
+    clearProbes();
+  }
+  $("#checkBtn").disabled = checking || testing || busy;
+}
+
+function clearProbes() {
+  $("#statusItems").replaceChildren();
+  $("#checkTime").textContent = "";
+  $$(".probe-result").forEach(el => { el.hidden = true; el.replaceChildren(); });
+}
+
+function showProbe(service, text, checks = []) {
+  const row = $$(".services [data-key]").find(el => el.dataset.key === service);
+  if (!row) return false;
+  const result = row.querySelector(".probe-result");
+  result.hidden = false;
+  result.classList.toggle("partial", checks.some(c => !c.ok));
+  result.textContent = text;
+  const dots = document.createElement("span");
+  dots.className = "probe-dots";
+  dots.setAttribute("aria-hidden", "true");
+  for (const c of checks) {
+    const dot = document.createElement("i");
+    dot.className = c.ok ? "pass" : "fail";
+    dots.append(dot);
+  }
+  result.append(dots);
+  return true;
+}
 
 function statusItem(name, cls, meta) {
   return `<span class="status-item ${cls}"><span class="dot"></span>${esc(name)}${meta ? ` <span class="meta">${esc(meta)}</span>` : ""}</span>`;
 }
 
 async function runQuickCheck() {
-  if (checking || testing || !state) return;
+  if (checking || testing || busy || !state) return;
+  clearTimeout(autoProbe);
+  const revision = probeRevision;
   checking = true;
-  const btn = $("#checkBtn");
-  btn.disabled = true;
+  clearProbes();
+  $("#checkBtn").disabled = true;
   const s = state.settings;
-  const pending = Object.keys(SERVICE_NAMES).filter((k) => s[k] || (k !== "custom" && !s.youtube && !s.discord));
-  $("#statusItems").innerHTML = pending.map((k) => statusItem(SERVICE_NAMES[k], "checking", "проверка…")).join("");
+  for (const key of Object.keys(SERVICE_NAMES)) {
+    if (s[key] || (key !== "custom" && !s.youtube && !s.discord && !s.custom))
+      showProbe(key, "проверка…");
+  }
   try {
     const r = await invoke("quick_check");
-    const by = {};
-    for (const c of r.checks) (by[c.service] ||= []).push(c);
-    $("#statusItems").innerHTML = Object.entries(by).map(([svc, list]) => {
-      const ok = list.filter((c) => c.ok);
+    if (revision !== probeRevision) return;
+    clearProbes();
+    const groups = new Map();
+    for (const c of r.checks) {
+      if (!groups.has(c.service)) groups.set(c.service, []);
+      groups.get(c.service).push(c);
+    }
+    const extra = [];
+    for (const [svc, list] of groups) {
+      const ok = list.filter(c => c.ok);
       const cls = ok.length === list.length ? "good" : ok.length ? "mid" : "bad";
       const ms = ok.length ? Math.round(ok.reduce((a, c) => a + c.ms, 0) / ok.length) : 0;
       const meta = cls === "bad" ? "не открывается" : `${ok.length}/${list.length} · ${ms} мс`;
-      return statusItem(SERVICE_NAMES[svc] || packs.find((p) => p.id === svc)?.name || svc, cls, meta);
-    }).join("");
+      if (!showProbe(svc, meta, list))
+        extra.push(statusItem(packs.find(p => p.id === svc)?.name || svc, cls, meta));
+    }
+    $("#statusItems").innerHTML = extra.join("");
     $("#checkTime").textContent = `Проверено в ${new Date().toLocaleTimeString(I18N.locale, { hour: "2-digit", minute: "2-digit" })}${state.status.running ? "" : " · обход выключен"}`;
   } catch (e) {
-    $("#statusItems").innerHTML = "";
+    if (revision !== probeRevision) return;
+    clearProbes();
     toast(errText(e), "err");
   } finally {
     checking = false;
-    btn.disabled = false;
+    syncProbes();
   }
 }
 $("#checkBtn").addEventListener("click", runQuickCheck);
@@ -523,11 +581,13 @@ $$(".add-site:not(.site-check):not(.add-warp-site):not(.add-warp-exe)").forEach(
   const value = input.value.trim();
   if (!value) return;
   const btn = $("button", form);
+  if (btn.disabled) return;
   btn.disabled = true;
+  const submitted = input.value;
   try {
     const msg = await invoke("add_domain", { input: value, list: form.dataset.list });
     toast(msg);
-    input.value = "";
+    if (input.value === submitted) input.value = "";
     if (currentList === form.dataset.list && $("#page-lists").classList.contains("active") && !listDirty) loadList(currentList);
     await refresh();
   } catch (err) {
@@ -910,7 +970,9 @@ const wizardOpen = () => !$("#wizard").hidden;
 
 function wizStep(n) { $$(".wizard-step").forEach((el) => { el.hidden = el.dataset.step !== String(n); }); }
 
+let wizardTrigger;
 function openWizard() {
+  wizardTrigger = document.activeElement;
   const s = state.settings;
   wizPicked = new Set(WIZ_CHOICES.map((c) => c.id).filter((id) =>
     id === "telegram" ? s.tg_proxy : ["youtube", "discord"].includes(id) ? s[id] : (s.packs || []).includes(id)));
@@ -930,6 +992,8 @@ function openWizard() {
   renderWizOthers();
   wizStep(1);
   $("#wizard").hidden = false;
+  $(".window").inert = true;
+  $("#wizChoices button")?.focus();
 }
 function renderWizOthers() {
   const el = $("#wizOthers");
@@ -939,7 +1003,13 @@ function renderWizOthers() {
   if (!products.length) return;
   el.innerHTML = `${icon("info")}<div>У вас установлен ${esc(products.join(", "))}. Zapret2 отключит его (вернуть можно в Настройках)${sites ? ` и перенесёт ваши сайты: ${sites}` : ""}.</div>`;
 }
-function closeWizard() { $("#wizard").hidden = true; hideOnboarding(); refresh(); }
+function closeWizard() {
+  $("#wizard").hidden = true;
+  $(".window").inert = false;
+  wizardTrigger?.focus();
+  hideOnboarding();
+  refresh();
+}
 
 /* Сводка быстрой проверки: строки «YouTube · 3/3». */
 function wizSummary(r) {
@@ -955,6 +1025,7 @@ function wizSummary(r) {
 
 async function runWizard() {
   wizStep(2);
+  $("#wizard").focus();
   const work = (title, sub, pct) => { $("#wizWorkTitle").textContent = title; $("#wizWorkSub").textContent = sub; if (pct != null) $("#wizBar").style.width = `${pct}%`; };
   work("Применяем настройки…", "", 5);
   const yt = wizPicked.has("youtube"), dc = wizPicked.has("discord");
@@ -1024,6 +1095,7 @@ async function runWizard() {
   if (tg && state.tg_proxy?.running) $("#wizDoneSub").textContent += ($("#wizDoneSub").textContent ? " " : "") + "Для Telegram нажмите «Подключить в Telegram» и подтвердите в приложении.";
   $("#wizShare").hidden = !shared;
   wizStep(3);
+  $("#wizDone").focus();
 }
 
 $("#wizNext").addEventListener("click", runWizard);
@@ -1403,6 +1475,16 @@ const LIST_INFO = {
 };
 let currentList = "user";
 let listDirty = false;
+let listRequest = 0;
+const drafts = new Map();
+const savingLists = new Set();
+let listBase = "";
+function rememberDraft() {
+  const editor = $("#listEditor");
+  listDirty = true;
+  drafts.set(currentList, { text: editor.value, base: listBase, cursor: editor.selectionStart });
+  updateListCount();
+}
 
 function countDomains(text) {
   return text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).length;
@@ -1413,9 +1495,11 @@ function updateListCount() {
 }
 
 async function loadList(name) {
-  if (listDirty && name !== currentList && !confirm(I18N.t("Есть несохранённые изменения. Отбросить их?"))) return;
+  const request = ++listRequest;
+  const editor = $("#listEditor");
+  const draft = drafts.get(name);
   currentList = name;
-  listDirty = false;
+  listDirty = !!draft;
   $$("#listTabs .tab").forEach((t) => t.classList.toggle("active", t.dataset.list === name));
   const isPack = name.startsWith("pack:");
   const packObj = isPack ? packs.find((p) => p.id === name.slice(5)) : null;
@@ -1424,34 +1508,67 @@ async function loadList(name) {
     : LIST_INFO[name] || LIST_INFO.user;
   $("#listHint").textContent = info.hint;
   $("#listBackToUser").hidden = !isPack;
-  $("#listEditor").readOnly = !info.editable;
   $("#listSave").hidden = !info.editable;
+  $("#listReload").hidden = !info.editable;
   $("#listClear").hidden = !info.clear;
-  try { $("#listEditor").value = await invoke("read_list", { name }); }
-  catch (e) { $("#listEditor").value = ""; toast(errText(e), "err"); }
-  updateListCount();
+  editor.readOnly = true;
+  editor.value = "";
+  $("#listCount").textContent = "";
+  $("#listSave").disabled = $("#listClear").disabled = true;
+  $("#listReload").disabled = savingLists.has(name);
+  try {
+    const value = draft ? draft.text : await invoke("read_list", { name });
+    if (request !== listRequest) return;
+    listBase = draft ? draft.base : value;
+    editor.value = value;
+    if (draft) editor.setSelectionRange(draft.cursor, draft.cursor);
+    editor.readOnly = !info.editable || savingLists.has(name);
+    $("#listSave").disabled = $("#listClear").disabled = editor.readOnly;
+    updateListCount();
+  } catch (e) {
+    if (request === listRequest) toast(errText(e), "err");
+  }
 }
 
+$("#listReload").addEventListener("click", () => {
+  if (listDirty && !confirm(I18N.t("Есть несохранённые изменения. Отбросить их?"))) return;
+  drafts.delete(currentList);
+  loadList(currentList);
+});
 $("#listBackToUser").addEventListener("click", () => loadList("user"));
 $$("#listTabs .tab").forEach((t) => t.addEventListener("click", () => loadList(t.dataset.list)));
-$("#listEditor").addEventListener("input", () => { listDirty = true; updateListCount(); });
+$("#listEditor").addEventListener("input", rememberDraft);
 $("#listSave").addEventListener("click", async () => {
-  const btn = $("#listSave");
-  btn.disabled = true;
+  const name = currentList;
+  const editor = $("#listEditor");
+  if (editor.readOnly || savingLists.has(name)) return;
+  savingLists.add(name);
+  editor.readOnly = true;
+  $("#listSave").disabled = $("#listClear").disabled = $("#listReload").disabled = true;
   try {
-    await invoke("write_list", { name: currentList, content: $("#listEditor").value });
-    listDirty = false;
-    $("#listEditor").value = await invoke("read_list", { name: currentList });
-    toast(state?.status.running ? "Список сохранён, обход перезапущен" : "Список сохранён");
-    updateListCount();
+    const saved = await invoke("write_list", { name, content: editor.value, base: listBase });
+    drafts.delete(name);
+    if (currentList === name) {
+      ++listRequest;
+      listDirty = false;
+      listBase = editor.value = saved;
+      updateListCount();
+    }
+    toast("Список сохранён");
     refresh();
   } catch (e) { toast(errText(e), "err"); }
-  finally { btn.disabled = false; }
+  finally {
+    savingLists.delete(name);
+    if (currentList === name) {
+      editor.readOnly = false;
+      $("#listSave").disabled = $("#listClear").disabled = $("#listReload").disabled = false;
+    }
+  }
 });
 $("#listClear").addEventListener("click", async () => {
   if (!confirm(I18N.t("Очистить автоматически найденные сайты?"))) return;
   $("#listEditor").value = "";
-  listDirty = true;
+  rememberDraft();
   $("#listSave").click();
 });
 $("#openListsDir").addEventListener("click", () => invoke("open_folder", { which: "lists" }));
@@ -1637,7 +1754,7 @@ $("#importBackupFile")?.addEventListener("change", async (e) => {
     toast(msg);
     delete $("#warpCustom").dataset.dirty;
     if ($("#warpExes")) delete $("#warpExes").dataset.dirty;
-    listDirty = false;
+    ++listRequest;
     await refresh();
     await loadStrategies();
     if ($("#page-lists").classList.contains("active")) loadList(currentList);
@@ -1648,6 +1765,18 @@ $("#importBackupFile")?.addEventListener("change", async (e) => {
 
 /* Горячие клавиши: Ctrl+S для сохранения, Ctrl+F для поиска в журнале, Esc для закрытия мастера */
 document.addEventListener("keydown", (e) => {
+  if (wizardOpen()) {
+    if (e.key === "Escape" && $('[data-step="2"]').hidden) closeWizard();
+    if (e.key === "Tab") {
+      const buttons = $$("#wizard button:not(:disabled)").filter(b => b.getClientRects().length);
+      const ix = buttons.indexOf(document.activeElement);
+      if (!buttons.length || ix < 0 || (e.shiftKey ? ix === 0 : ix === buttons.length - 1)) {
+        e.preventDefault();
+        (buttons[e.shiftKey ? buttons.length - 1 : 0] || $("#wizard")).focus();
+      }
+    }
+    return;
+  }
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === "s") {
     if ($("#page-lists").classList.contains("active") && !$("#listSave").hidden) {
@@ -1663,8 +1792,6 @@ document.addEventListener("keydown", (e) => {
   } else if (mod && e.key.toLowerCase() === "f" && $("#page-logs").classList.contains("active")) {
     e.preventDefault();
     $("#logSearch")?.focus();
-  } else if (e.key === "Escape" && wizardOpen() && $('[data-step="2"]')?.hidden) {
-    closeWizard();
   }
 });
 
@@ -1675,7 +1802,7 @@ listen("settings-changed", ({ payload }) => {
   const strategyChanged = state.settings.strategy !== payload.strategy;
   state.settings = payload;
   state.autostart = !!payload.autostart;
-  applyAppearance(payload.theme, null, payload.animations);
+  applyAppearance(payload.theme, null, payload.animations, payload.dark_material);
   I18N.sync(payload.lang, state.platform?.lang);
   render();
   renderNetHistory();
@@ -1715,6 +1842,14 @@ onVisible(() => { if (!busy) refresh(); });
 /* ===================================================================== init */
 (async function init() {
   hydrateIcons();
+  const mark = $(".signal-mark");
+  for (let i = 0; i < 160; i++) {
+    const dot = document.createElement("i");
+    const x = i % 16;
+    if (Math.abs(4.5 - Math.floor(i / 16) - 2.6 * Math.sin(x * .49)) < 1.5)
+      dot.className = "wave";
+    mark.append(dot);
+  }
   await refresh();
   await loadStrategies();
   await loadPacks();

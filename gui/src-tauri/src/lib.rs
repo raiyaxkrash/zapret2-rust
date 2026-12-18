@@ -1081,27 +1081,82 @@ fn get_command_line(state: State<'_, AppState>) -> CmdResult<String> {
     Ok(format!("cd /d \"{}\"\nengine\\bin\\winws2.exe {}", state.paths.root.display(), util::join_args(&args)))
 }
 
-#[tauri::command]
-fn read_list(state: State<'_, AppState>, name: String) -> CmdResult<String> {
-    let p = state.paths.list_file(&name).ok_or("Неизвестный список")?;
-    Ok(fs::read_to_string(p).unwrap_or_default())
+fn read_list_text(path: &std::path::Path) -> CmdResult<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("Не удалось прочитать список: {e}")),
+    }
+}
+
+fn save_list_text(path: &std::path::Path, text: &str) -> CmdResult<()> {
+    let tmp = path.with_extension("txt.tmp");
+    fs::write(&tmp, text)
+        .and_then(|_| fs::rename(&tmp, path))
+        .map_err(|e| format!("Не удалось сохранить список: {e}"))
+}
+
+// Only complete lines appended since opening the editor can be merged automatically.
+fn merge_list_edit(base: &str, disk: &str, draft: &str) -> CmdResult<String> {
+    if disk == base {
+        return util::normalize_list_text(draft);
+    }
+    if let Some(added) = disk.strip_prefix(base) {
+        if base.is_empty() || base.ends_with('\n') || added.starts_with('\n') || added.starts_with("\r\n") {
+            return util::normalize_list_text(&format!("{draft}\n{}", added.trim_start_matches(['\r', '\n'])));
+        }
+    }
+    Err("Список изменился на диске. Скопируйте правки и перечитайте список.".into())
+}
+
+#[cfg(test)]
+mod list_edit_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_quick_add_and_rejects_replaced_files() {
+        assert_eq!(merge_list_edit("a.org", "a.org\nb.org\n", "c.org").unwrap(), "c.org\nb.org\n");
+        assert_eq!(merge_list_edit("", "b.org\n", "b.org").unwrap(), "b.org\n");
+        assert!(merge_list_edit("a.org", "a.org.ru", "c.org").is_err());
+        assert!(merge_list_edit("a.org\n", "", "c.org").is_err());
+    }
+
+    #[test]
+    fn unreadable_list_is_not_an_empty_list() {
+        let dir = std::env::temp_dir().join(format!("zapret-list-ui-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user.txt");
+        assert!(read_list_text(&path).unwrap().is_empty());
+        save_list_text(&path, "a.org").unwrap();
+        save_list_text(&path, "b.org").unwrap();
+        assert_eq!(read_list_text(&path).unwrap(), "b.org");
+        fs::write(&path, [0xff]).unwrap();
+        assert!(read_list_text(&path).is_err());
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }
 
 #[tauri::command]
-async fn write_list(app: AppHandle, name: String, content: String) -> CmdResult<()> {
+fn read_list(state: State<'_, AppState>, name: String) -> CmdResult<String> {
+    let p = state.paths.list_file(&name).ok_or("Неизвестный список")?;
+    read_list_text(&p)
+}
+
+#[tauri::command]
+async fn write_list(app: AppHandle, name: String, content: String, base: String) -> CmdResult<String> {
     let state = app.state::<AppState>();
     if paths::BUILTIN_LISTS.contains(&name.as_str()) || name.starts_with("pack:") {
         return Err("Встроенные списки обновляются вместе с приложением. Добавляйте сайты в «Мои сайты».".into());
     }
     let p = state.paths.list_file(&name).ok_or("Неизвестный список")?;
-    let normalized = util::normalize_list_text(&content)?;
-    fs::write(&p, normalized).map_err(|e| format!("Не удалось сохранить список: {e}"))?;
-    // Списки читаются winws2 только при старте.
     let _guard = state.busy.lock().await;
-    if state.testing.load(std::sync::atomic::Ordering::SeqCst) {
-        return Ok(());
+    let normalized = merge_list_edit(&base, &read_list_text(&p)?, &content)?;
+    save_list_text(&p, &normalized)?;
+    if !state.testing.load(std::sync::atomic::Ordering::SeqCst) {
+        restart_if_running(&app).await?;
     }
-    restart_if_running(&app).await
+    Ok(normalized)
 }
 
 /// Быстрое добавление домена или ссылки в список сайтов WARP.
@@ -1139,7 +1194,11 @@ async fn save_custom_strategy(app: AppHandle, name: String, tls: String, http: S
     }
     let state = app.state::<AppState>();
     let mut s = state.settings.lock().unwrap().clone();
-    let id = format!("user_{}", util::now_unix());
+    let mut stamp = util::now_unix();
+    while s.custom_strategies.iter().any(|entry| entry.id == format!("user_{stamp}")) {
+        stamp += 1;
+    }
+    let id = format!("user_{stamp}");
     if let Some(existing) = s.custom_strategies.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&name)) {
         existing.tls = tls;
         existing.http = http;
@@ -1192,7 +1251,8 @@ async fn add_domain(app: AppHandle, input: String, list: Option<String>) -> CmdR
     }
     let domain = util::normalize_domain(&input)?;
     let p = state.paths.list_file(&list).ok_or("Неизвестный список")?;
-    let text = fs::read_to_string(&p).unwrap_or_default();
+    let _guard = state.busy.lock().await;
+    let text = read_list_text(&p)?;
     if text.lines().any(|l| l.trim().eq_ignore_ascii_case(&domain)) {
         return Ok(format!("{domain} уже есть в списке"));
     }
@@ -1202,9 +1262,8 @@ async fn add_domain(app: AppHandle, input: String, list: Option<String>) -> CmdR
     }
     new_text.push_str(&domain);
     new_text.push('\n');
-    fs::write(&p, new_text).map_err(|e| format!("Не удалось сохранить список: {e}"))?;
+    save_list_text(&p, &new_text)?;
 
-    let _guard = state.busy.lock().await;
     let mut msg = format!("{domain} добавлен");
     // Чтобы сайт сразу заработал, включаем сервис «Мои сайты».
     if list == "user" {

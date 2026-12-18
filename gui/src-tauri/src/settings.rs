@@ -82,6 +82,8 @@ pub struct Settings {
 
     /// "system" | "light" | "dark"
     pub theme: String,
+    /// Dark palette, independent of the Windows theme preference.
+    pub dark_material: String,
     /// Режим для опытных: стратегии, журнал и тонкие настройки видны.
     pub expert: bool,
     /// Язык интерфейса: "auto" | "ru" | "en".
@@ -141,6 +143,7 @@ impl Default for Settings {
             app_auto_check: true,
             app_update_url: DEFAULT_APP_UPDATE_URL.into(),
             theme: "system".into(),
+            dark_material: "obsidian".into(),
             expert: false,
             lang: "auto".into(),
             animations: true,
@@ -198,6 +201,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_material_round_trip() {
+        let mut settings: Settings = serde_json::from_str(r#"{"theme":"system"}"#).unwrap();
+        assert_eq!(settings.dark_material, "obsidian");
+        settings.dark_material = "aluminium".into();
+        let json = serde_json::to_string(&settings).unwrap();
+        let saved: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(saved.theme, "system");
+        assert_eq!(saved.dark_material, "aluminium");
+    }
 
     #[test]
     fn expert_mode_kept_for_existing_users() {

@@ -1,20 +1,22 @@
 ﻿<!doctype html>
-<html lang="ru" data-theme="dark">
+<html lang="ru" data-theme="dark" data-finish="obsidian">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Zapret2</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="signal.css" />
+  <link rel="stylesheet" href="materials.css" />
 </head>
 <body>
   <div class="window">
     <aside class="nav">
       <div class="brand" data-tauri-drag-region>
         <div class="brand-mark" data-tauri-drag-region>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 7h11l-11 10h11"/></svg>
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 2h18l-4 5H1zm8 7h7L11 15H4zM5 17h18l-4 5H1z"/></svg>
         </div>
         <div class="brand-text" data-tauri-drag-region>
-          <span class="brand-name" data-tauri-drag-region>Zapret2</span>
+          <span class="brand-name" data-tauri-drag-region>Zapret²</span>
           <span class="brand-ver" id="brandVer" data-tauri-drag-region data-no-i18n>zapret2</span>
         </div>
       </div>
@@ -60,6 +62,7 @@
           <span class="hotkey-hint" id="titlebarHotkey" hidden data-no-i18n>Ctrl+Shift+Z</span>
           <button class="update-pill" id="updatePill" hidden title="Установить обновление"><span data-icon="download"></span><span id="updatePillText">Обновление</span></button>
         </div>
+        <div class="finish" role="group" aria-label="Тёмное оформление"><button aria-pressed="false" data-material="aluminium">Алюминий</button><button aria-pressed="false" data-material="obsidian">Обсидиан</button></div>
         <div class="caption">
           <button id="winMin" title="Свернуть"><span data-icon="min"></span></button>
           <button id="winMax" title="Развернуть"><span data-icon="max"></span></button>
@@ -73,69 +76,75 @@
           <div id="banners"></div>
 
           <div class="home-layout">
-            <!-- 1. PRIMARY DPI CONTROL DECK -->
-            <div class="dpi-deck" id="dpiDeck">
-              <div class="dpi-core hero">
-                <div class="core-top">
-                  <div class="actuator-well">
-                    <span class="actuator-ring"></span>
-                    <button class="actuator-btn power" id="powerBtn" aria-label="Включить или выключить обход">
-                      <span class="ring"></span>
-                      <span data-icon="power"></span>
-                      <span class="actuator-led"></span>
-                    </button>
-                  </div>
-
-                  <div class="core-status">
-                    <div class="core-state-row">
-                      <div class="hero-state" id="heroState">Обход выключен</div>
-                      <span class="uptime-tag" id="heroUptime" hidden><span id="heroUptimeText"></span></span>
-                    </div>
-                    <div class="hero-sub"><span id="heroSub">Нажмите на кнопку питания, чтобы включить</span></div>
-
-                    <div class="hero-meta">
-                      <button class="chip" data-goto="strategies"><span data-icon="sliders"></span><span id="heroStrategyName">—</span></button>
-                      <button class="chip" data-goto="strategies" id="heroYt" hidden><span data-icon="play"></span><span id="heroYtName"></span></button>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="probes-bar hero-checks">
-                  <div class="status-items" id="statusItems"></div>
-                  <div class="check-action">
-                    <span class="check-time" id="checkTime"></span>
-                    <button class="btn small subtle" id="checkBtn"><span data-icon="refresh"></span>Проверить доступность</button>
-                  </div>
+            <div class="hero" id="dpiDeck">
+              <svg class="crystal" aria-hidden="true" viewBox="0 0 500 180" preserveAspectRatio="none"><defs>
+<linearGradient id="glass1" x2=".95" y2=".65"><stop stop-color="#15141e"/><stop offset=".66" stop-color="#262335"/><stop offset="1" stop-color="#73668e"/></linearGradient>
+<linearGradient id="glass2" x1="0" x2=".7" y1=".1" y2="1"><stop stop-color="#796f99"/><stop offset=".37" stop-color="#322b45"/><stop offset="1" stop-color="#0e0e15"/></linearGradient>
+<linearGradient id="glass3" x2=".12" y2="1"><stop stop-color="#39344e"/><stop offset=".53" stop-color="#1b1925"/><stop offset="1" stop-color="#0a090f"/></linearGradient></defs>
+<path fill="url(#glass1)" d="M0 180 234 0H323L157 146Z"/><path fill="url(#glass3)" d="M69 180 323 0 185 180Z"/>
+<path fill="url(#glass2)" d="M158 180 323 0 269 130Z"/><path fill="#13121d" d="M269 130 323 0 450 0Z"/>
+<path fill="url(#glass1)" d="M245 180 450 0 395 126Z"/><path fill="url(#glass3)" d="M140 180 500 52V180Z"/>
+<path fill="url(#glass2)" d="M440 180 500 33V180Z"/><path fill="#221d32" d="M415 0H500V43L322 119Z"/>
+<path fill="none" stroke="#dacbff" stroke-opacity=".43" stroke-width=".8" d="M84 180 323 0 200 138M140 180 500 52M322 119 415 0M440 180 500 33"/></svg>
+              <div class="signal-mark" aria-hidden="true"></div>
+              <div class="core-status">
+                <h1 id="heroState" aria-live="polite">Zapret остановлен</h1>
+                <div class="signal-meta">
+                  <span id="heroUptime" hidden><span id="heroUptimeText"></span></span>
+                  <span id="checkTime"></span>
                 </div>
               </div>
-
-              <div class="dpi-targets services">
-                <div class="targets-head">
-                  <h2 class="section-title">Цели обхода DPI</h2>
-                  <span class="targets-state" id="targetsState"></span>
-                </div>
+              <button class="btn primary power" id="powerBtn">
+                <span data-icon="power"></span><span id="powerLabel">Запустить</span>
+              </button>
+            </div>
+            <div class="services dpi-targets">
+              <div class="targets-head">
+                <h2 class="section-title">Сервисы</h2>
+                <button class="btn subtle" id="checkBtn"><span data-icon="refresh"></span>Проверить</button>
+              </div>
                 <label class="setting" data-key="youtube">
+                  <span data-icon="play"></span>
                   <div class="setting-text"><div class="setting-title">YouTube</div><div class="setting-desc">Видео и превью</div></div>
+                  <span class="probe-result" hidden></span>
                   <span class="switch"><input type="checkbox" data-setting="youtube" /><i></i></span>
                 </label>
                 <label class="setting" data-key="discord">
+                  <span data-icon="chat"></span>
                   <div class="setting-text"><div class="setting-title">Discord</div><div class="setting-desc">Сайт и приложение</div></div>
+                  <span class="probe-result" hidden></span>
                   <span class="switch"><input type="checkbox" data-setting="discord" /><i></i></span>
                 </label>
                 <label class="setting" data-key="discord_voice">
-                  <div class="setting-text"><div class="setting-title">Голос Discord</div><div class="setting-desc">Звонки и каналы</div></div>
+                  <span data-icon="mic"></span>
+                  <div class="setting-text"><div class="setting-title">Голос Discord</div><div class="setting-desc">Звонки не проверялись</div></div>
+                  <span class="probe-result" hidden></span>
                   <span class="switch"><input type="checkbox" data-setting="discord_voice" /><i></i></span>
                 </label>
                 <label class="setting" data-key="custom">
+                  <span data-icon="globe"></span>
                   <div class="setting-text"><div class="setting-title">Мои сайты</div><div class="setting-desc" id="customDesc">Сайты из вашего списка</div></div>
+                  <span class="probe-result" hidden></span>
                   <span class="switch"><input type="checkbox" data-setting="custom" /><i></i></span>
                 </label>
-                <div class="services-more">
-                  <button class="link-row" data-goto="lists"><span>Наборы сайтов</span><span id="packsCount"></span><span data-icon="chevron"></span></button>
-                </div>
-              </div>
+              <div class="status-items" id="statusItems" aria-live="polite"></div>
             </div>
-
+            <!-- 4. QUICK-ADD DOMAIN BAR -->
+            <form class="add-site" data-list="user">
+              <span data-icon="globe"></span>
+              <input type="text" placeholder="Не открывается сайт? Вставьте ссылку или домен и нажмите Enter" spellcheck="false" />
+              <button class="btn small primary" type="submit">Добавить</button>
+            </form>
+            <div class="signal-footer">
+              <button class="link-row" data-goto="lists"><span>Наборы сайтов</span><span id="packsCount"></span><span data-icon="chevron"></span></button>
+              <button class="link-row" data-goto="diag"><span>Диагностика</span><span data-icon="search"></span></button>
+            </div>
+            <details class="signal-more">
+              <summary>Дополнительно</summary>
+              <div class="hero-meta">
+                      <button class="chip" data-goto="strategies"><span data-icon="sliders"></span><span id="heroStrategyName">—</span></button>
+                      <button class="chip" data-goto="strategies" id="heroYt" hidden><span data-icon="play"></span><span id="heroYtName"></span></button>
+                    </div>
             <!-- 2. INDEPENDENT NETWORK CONTOURS -->
             <div class="contours-rail">
               <div class="contour-card" id="cardWarp">
@@ -203,12 +212,7 @@
               </svg>
             </div>
 
-            <!-- 4. QUICK-ADD DOMAIN BAR -->
-            <form class="add-site" data-list="user">
-              <span data-icon="globe"></span>
-              <input type="text" placeholder="Не открывается сайт? Вставьте ссылку или домен и нажмите Enter" spellcheck="false" />
-              <button class="btn small primary" type="submit">Добавить</button>
-            </form>
+            </details>
           </div>
         </section>
 
@@ -429,6 +433,7 @@
             <div class="editor-foot">
               <span class="muted" id="listCount"></span>
               <div class="editor-actions">
+                <button class="btn subtle" id="listReload">Перечитать</button>
                 <button class="btn" id="listClear" hidden>Очистить</button>
                 <button class="btn primary" id="listSave">Сохранить</button>
               </div>
@@ -480,6 +485,11 @@
                 <button data-theme="light">Светлая</button>
                 <button data-theme="dark">Тёмная</button>
               </div>
+            </div>
+            <div class="setting">
+              <span data-icon="color"></span>
+              <div class="setting-text"><div class="setting-title">Тёмное оформление</div></div>
+              <div class="finish" role="group" aria-label="Тёмное оформление"><button aria-pressed="false" data-material="aluminium">Алюминий</button><button aria-pressed="false" data-material="obsidian">Обсидиан</button></div>
             </div>
             <div class="setting">
               <span data-icon="globe"></span>
@@ -579,7 +589,7 @@
     </div>
   </div>
 
-  <div class="wizard" id="wizard" hidden>
+  <div class="wizard" id="wizard" role="dialog" aria-modal="true" aria-label="Мастер настройки" tabindex="-1" hidden>
     <div class="wizard-card">
       <div class="wizard-step" data-step="1">
         <h2>Что у вас не открывается?</h2>

@@ -85,14 +85,21 @@ function fmtUptime(sec) {
 
 /* ===================================================================== appearance */
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
-let appearance = { theme: "system", platform: null };
+let appearance = { theme: "system", platform: null, material: "obsidian" };
 
 /** Тема ("system" | "light" | "dark") и анимации. */
-function applyAppearance(theme, platform, animations) {
+function applyAppearance(theme, platform, animations, material) {
+  if (material !== undefined) appearance.material = material === "aluminium" ? material : "obsidian";
   if (theme) appearance.theme = theme;
   if (platform) appearance.platform = platform;
   if (animations !== undefined) appearance.animations = animations !== false;
   const dark = appearance.theme === "dark" || (appearance.theme === "system" && darkQuery.matches);
+  const root = document.documentElement;
+  if (dark) root.dataset.finish = appearance.material;
+  else delete root.dataset.finish;
+  for (const button of document.querySelectorAll("[data-material]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.material === appearance.material));
+  }
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   document.documentElement.classList.toggle("no-anim", appearance.animations === false);
 }
@@ -182,9 +189,11 @@ function toast(msg, kind = "ok", ms = 4500) {
 /* ===================================================================== browser mock (только для предпросмотра без Tauri) */
 function mockInvoke(cmd, args) {
   const demo = !!new URLSearchParams(location.search).get("demo");
+  let material = "obsidian";
+  try { material = localStorage.getItem("zapret.demo.material") || material; } catch {}
   const m = (window.__mock ||= {
     running: demo, since: demo ? Math.floor(Date.now() / 1000) - 5025 : null,
-    settings: { packs: demo ? ["telegram", "meta"] : [], strategy: demo ? "seqovl" : "fake_multisplit_md5", youtube_strategy: demo ? "fake_multisplit_md5" : "", youtube: true, discord: true, discord_voice: true, custom: false, custom_mode: "list", quic: true, autostart: false, start_minimized: true, engine_on_launch: true, close_to_tray: true, hotkey: true, dns_doh: demo, doh_provider: "cloudflare", doh_custom_url: "", debug_log: false, engine_auto_update: true, content_auto_update: true, app_auto_check: true, app_update_url: "https://github.com/raiyaxkrash/zapret2-rust/releases/latest/download/latest.json", theme: new URLSearchParams(location.search).get("theme") || "system", expert: !!new URLSearchParams(location.search).get("expert"), lang: "auto", custom_tls: "--payload=tls_client_hello --lua-desync=multisplit:pos=1", custom_http: "", custom_quic: "", custom_strategies: [], tg_proxy: demo, tg_proxy_port: 1443, warp: demo, warp_port: 40080, warp_junk: true, warp_apps: true, warp_packs: [], warp_custom: demo ? ["linkedin.com", "signal.org"] : [], warp_exes: demo ? ["discord.exe"] : [], warp_license: "", watchdog: true, watchdog_auto: true, network_memory: true, tg_proxy_secret: "0123456789abcdef0123456789abcdef" },
+    settings: { dark_material: material, packs: demo ? ["telegram", "meta"] : [], strategy: demo ? "seqovl" : "fake_multisplit_md5", youtube_strategy: demo ? "fake_multisplit_md5" : "", youtube: true, discord: true, discord_voice: true, custom: false, custom_mode: "list", quic: true, autostart: false, start_minimized: true, engine_on_launch: true, close_to_tray: true, hotkey: true, dns_doh: demo, doh_provider: "cloudflare", doh_custom_url: "", debug_log: false, engine_auto_update: true, content_auto_update: true, app_auto_check: true, app_update_url: "https://github.com/raiyaxkrash/zapret2-rust/releases/latest/download/latest.json", theme: new URLSearchParams(location.search).get("theme") || "system", expert: !!new URLSearchParams(location.search).get("expert"), lang: "auto", custom_tls: "--payload=tls_client_hello --lua-desync=multisplit:pos=1", custom_http: "", custom_quic: "", custom_strategies: [], tg_proxy: demo, tg_proxy_port: 1443, warp: demo, warp_port: 40080, warp_junk: true, warp_apps: true, warp_packs: [], warp_custom: demo ? ["linkedin.com", "signal.org"] : [], warp_exes: demo ? ["discord.exe"] : [], warp_license: "", watchdog: true, watchdog_auto: true, network_memory: true, tg_proxy_secret: "0123456789abcdef0123456789abcdef" },
     lists: { user: "# Мои сайты\nrutracker.org\n", exclude: "gosuslugi.ru\n", auto: "", youtube: "youtube.com\ngooglevideo.com\n", discord: "discord.com\n" },
   });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -198,7 +207,7 @@ function mockInvoke(cmd, args) {
   switch (cmd) {
     case "get_state": return Promise.resolve({
       status: { running: m.running, since: m.since, last_error: null, command_line: "", pid: null },
-      settings: m.settings, engine_version: "1.0.7", app_version: "2.1.1", conflicts: new URLSearchParams(location.search).get("others") && !m.running ? [{ name: "winws.exe", pid: 4242 }] : [], testing: false,
+      settings: m.settings, engine_version: "1.0.7", app_version: "3.0.1", conflicts: new URLSearchParams(location.search).get("others") && !m.running ? [{ name: "winws.exe", pid: 4242 }] : [], testing: false,
       data_dir: "C:\\Users\\user\\AppData\\Local\\Zapret2GUI", portable: false, dns_doh_running: !!m.settings.dns_doh,
       dns_guard: { running: !!m.settings.dns_doh, provider: m.settings.doh_provider || "auto", upstream: "https://1.1.1.1/dns-query", total: 142, cached: 64, doh_ok: 78, fallback: 0 },
       user_domains: 1, auto_domains: 0, autostart: m.settings.autostart,
@@ -243,10 +252,19 @@ function mockInvoke(cmd, args) {
     }
     case "restore_strategy": return Promise.resolve(null);
     case "get_isp": return wait(300).then(() => ({ isp: { asn: 12389, name: "PJSC Rostelecom" }, hint: null }));
-    case "save_settings": m.settings = args.new; return Promise.resolve(m.settings);
+    case "save_settings":
+      m.settings = args.new;
+      try { localStorage.setItem("zapret.demo.material", m.settings.dark_material); } catch {}
+      return Promise.resolve(m.settings);
     case "get_command_line": return Promise.resolve("engine\\bin\\winws2.exe --wf-tcp-out=80,443 ...");
     case "read_list": return Promise.resolve(args.name?.startsWith("pack:") ? `# Набор ${args.name.slice(5)}\nt.me\ntelegram.org\nweb.telegram.org\n` : (m.lists[args.name] || ""));
-    case "write_list": m.lists[args.name] = args.content; return Promise.resolve();
+    case "write_list": {
+      const disk = m.lists[args.name] || "";
+      if (!disk.startsWith(args.base)) return Promise.reject("Список изменился на диске. Скопируйте правки и перечитайте список.");
+      const added = disk.slice(args.base.length).trim();
+      m.lists[args.name] = args.content + (added ? "\n" + added : "");
+      return Promise.resolve(m.lists[args.name]);
+    }
     case "get_logs": return Promise.resolve([
       "[app] Предпросмотр интерфейса без Tauri",
       "[warp] WARP подключён через 162.159.192.1:2408 (случайные пакеты)",
@@ -299,7 +317,12 @@ function mockInvoke(cmd, args) {
       { service: "youtube", ok: true, ms: 320 }, { service: "youtube", ok: true, ms: 410 }, { service: "youtube", ok: false, ms: 0 },
       { service: "discord", ok: true, ms: 180 }, { service: "discord", ok: true, ms: 220 },
     ] }));
-    case "add_domain": return wait(300).then(() => `${args.input.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]} добавлен`);
+    case "add_domain": return wait(300).then(() => {
+      const domain = new URL(args.input.includes("://") ? args.input : "https://" + args.input).hostname;
+      const name = args.list || "user";
+      m.lists[name] = (m.lists[name] || "").trimEnd() + "\n" + domain + "\n";
+      return domain + " добавлен";
+    });
     case "add_warp_domain": {
       const d = args.input.replace(/^https?:\/\/(www\.)?/, "").split("/")[0].toLowerCase();
       if (!m.settings.warp_custom.includes(d)) m.settings.warp_custom.push(d);
